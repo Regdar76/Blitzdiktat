@@ -22,6 +22,7 @@ der Nutzer einen OpenAI-Schlüssel und nichts anderes gewählt, passiert nichts.
 """
 
 import hashlib
+import http.client
 import json
 import os
 import subprocess
@@ -59,6 +60,9 @@ class Status:
 status = Status()
 _listeners: list[Callable[[Status], None]] = []
 _run_lock = threading.Lock()
+# True, sobald der laufende Durchgang wirklich etwas installiert oder herunterlädt
+# (LM Studio, Sprachmodell) – im Unterschied zu "nur Server starten und Modell laden".
+_installing = False
 
 
 def subscribe(callback: Callable[[Status], None]) -> None:
@@ -81,6 +85,18 @@ def is_working() -> bool:
 def is_running() -> bool:
     """Läuft die Einrichtung gerade (im Hintergrund-Thread)?"""
     return _run_lock.locked()
+
+
+def is_installing() -> bool:
+    """Installiert oder lädt der laufende Durchgang gerade wirklich etwas (LM Studio,
+    Sprachmodell)? Bleibt bis zum Ende des Durchgangs True – auch während danach der
+    Server startet und das Modell geladen wird, denn das gehört noch zur Ersteinrichtung.
+
+    False beim gewöhnlichen Programmstart, wenn nur der Server gestartet und das Modell
+    geladen wird (``is_working()`` ist dann trotzdem True). Jede Änderung geht mit einer
+    Statusmeldung an die Zuhörer (``subscribe``) einher.
+    """
+    return _installing and status.state == WORKING
 
 
 def mark_starting() -> None:
@@ -118,6 +134,25 @@ def needs_local_ai(settings) -> bool:
         return True
     # Online-Anbieter ohne Schlüssel: nur wenn das Setup die lokale KI vorgesehen hat.
     return not (credentials_service.load_api_key() or "").strip() and installer_wanted_local_ai()
+
+
+def download_pending(settings) -> bool:
+    """Steht eine echte Ersteinrichtung an – muss voraussichtlich etwas installiert oder
+    heruntergeladen werden?
+
+    True   LM Studio fehlt oder es liegt noch kein Sprachmodell auf der Platte: Das dauert
+           Minuten und kostet Gigabytes (Fenster zeigen, App sperren).
+    False  Alles ist da; ein Durchgang startet nur den Server und lädt das Modell – oder
+           die Einrichtung ist gar nicht nötig (``needs_local_ai`` ist False).
+
+    Für den Programmstart gedacht: schnell, ohne Netz und ohne LM Studio zu starten (zwei
+    Blicke auf die Platte). Es ist eine Vorhersage – fehlt dem Server später ausgerechnet
+    das eingestellte Modell, lädt der Durchgang trotzdem; dann meldet ``is_installing()``
+    das, sobald es so weit ist.
+    """
+    if not needs_local_ai(settings):
+        return False
+    return local_server.find_app() is None or not _model_files_on_disk()
 
 
 # ── Merkdatei (die Deinstallation entfernt, was Blitzdiktat installiert hat) ─
@@ -182,7 +217,10 @@ def _download_file(url: str, dest: str, sha256: str, size: int, progress: Callab
                         f"Lade LM Studio … {done / 1024 ** 2:.0f} von {size / 1024 ** 2:.0f} MB",
                         min(1.0, done / size) if size else None,
                     )
-    except OSError as e:
+    except (OSError, http.client.HTTPException) as e:
+        # HTTPException (z. B. IncompleteRead: Verbindung mitten im Download weg) ist kein
+        # OSError – ohne sie gälte der Abbruch nicht als Fehlversuch, und jeder Programmstart
+        # lüde die 650 MB erneut.
         raise SetupError(f"LM Studio konnte nicht geladen werden (keine Internetverbindung?): {e}") from e
     if digest.hexdigest().lower() != sha256.lower():
         try:
@@ -251,8 +289,11 @@ def install_lm_studio(progress: Callable[..., None]) -> None:
         if _sha256_file(setup) != LM_STUDIO_SHA256.lower():
             raise SetupError("Der Download von LM Studio ist beschädigt (Prüfsumme stimmt nicht).")
         try:
+            # Ohne Pipes (die Ausgabe braucht niemand): Mit Pipes wartet Python unter Windows
+            # auch nach dem Zeitlimit, bis der letzte Enkelprozess sie geschlossen hat.
             done = subprocess.run(
-                [setup, "/S"], stdin=subprocess.DEVNULL, capture_output=True, timeout=900,
+                [setup, "/S"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, timeout=900,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
         except (OSError, subprocess.SubprocessError) as e:
@@ -322,9 +363,11 @@ def run(
 
     force=True: auch ausführen, wenn die Automatik aus ist (Knopf in den Einstellungen).
     """
+    global _installing
     if not _run_lock.acquire(blocking=False):
         return
     try:
+        _installing = False
         if force:
             settings.local_ai_auto = True
         if not needs_local_ai(settings):
@@ -339,6 +382,7 @@ def run(
         except Exception as e:                                # nie die App stören
             _set(FAILED, f"Unerwarteter Fehler: {str(e)[:120]}")
     finally:
+        _installing = False
         _run_lock.release()
 
 
@@ -378,6 +422,7 @@ def _list_models(url: str, key: str) -> list[str]:
 
 
 def _run(settings, save, notify, force: bool = False) -> None:
+    global _installing
     url = llm_service.normalize_base_url(settings.custom_llm_base_url) or llm_service.DEFAULT_CUSTOM_BASE_URL
     key = credentials_service.load_custom_api_key() or ""
     did_work = False
@@ -391,6 +436,7 @@ def _run(settings, save, notify, force: bool = False) -> None:
                 "LM Studio ließ sich zuletzt nicht installieren. Blitzdiktat versucht es später "
                 "erneut – oder sofort über Einstellungen → „Automatisch einrichten“."
             )
+        _installing = True
         _set(WORKING, "Lade LM Studio …")
         try:
             install_lm_studio(lambda text, fraction=None: _set(WORKING, text, fraction))
@@ -434,6 +480,8 @@ def _run(settings, save, notify, force: bool = False) -> None:
     if must_download:
         if _free_gb(os.path.expanduser("~")) < target.disk_gb + _EXTRA_FREE_GB:
             raise SetupError(f"Zu wenig freier Speicherplatz für {target.title}.")
+        _installing = True
+        _set(WORKING, f"Lade {target.title} herunter …")       # Zuhörer erfahren: jetzt wird geladen
         ok, message = _download_model(target, url, lambda text, fraction=None: _set(WORKING, text, fraction))
         if not ok:
             raise SetupError(message)

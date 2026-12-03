@@ -26,6 +26,11 @@ $gemma   = Join-Path $lmHome 'models\lmstudio-community\gemma-4-E2B-it-GGUF\gemm
 $marker  = Join-Path $appData 'lokale_ki_installiert.json'
 
 $reg     = Get-ItemProperty $uninst -ErrorAction SilentlyContinue
+# Aeltere Installation "fuer alle Benutzer" (bis 2.1.x, mit Administratorrechten). Das Setup
+# kann sie nicht entfernen; es weist nur darauf hin und behandelt den Lauf als Update.
+$alt     = @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Blitzdiktat_is1',
+             'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Blitzdiktat_is1') |
+           ForEach-Object { Get-ItemProperty $_ -ErrorAction SilentlyContinue } | Select-Object -First 1
 $appExe  = if ($reg) { Join-Path $reg.InstallLocation 'Blitzdiktat.exe' } else { '' }
 $run     = (Get-ItemProperty $runKey -ErrorAction SilentlyContinue).Blitzdiktat
 $whisper = Join-Path $appData 'whisper_models\models--Systran--faster-whisper-small'
@@ -44,6 +49,7 @@ try {
 $rows = @(
     @('Blitzdiktat eingetragen',        [bool]$reg,                                  "$($reg.DisplayVersion)",              $true,  $false, $false),
     @("Version $Version",               ($reg.DisplayVersion -eq $Version),          "$($reg.DisplayVersion)",              $true,  $null,  $null),
+    @('Alte Inst. fuer alle Benutzer',  [bool]$alt,                                  "$($alt.DisplayVersion) $($alt.InstallLocation)", $null, $null, $null),
     @('Blitzdiktat.exe vorhanden',      ($appExe -and (Test-Path $appExe)),          $appExe,                               $true,  $false, $false),
     @('Autostart-Eintrag',              [bool]$run,                                  "$run",                                $null,  $false, $false),
     @('Blitzdiktat laeuft',             [bool](Get-Process Blitzdiktat -ErrorAction SilentlyContinue), '',                  $null,  $false, $false),

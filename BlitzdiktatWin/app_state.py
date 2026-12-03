@@ -4,10 +4,13 @@ Central app state — mirrors the role of AppState.swift.
 Settings are persisted to %APPDATA%\\Blitzdiktat\\settings.json.
 """
 
+import dataclasses
+import datetime
 import json
 import os
 import queue
 import threading
+import time
 from dataclasses import dataclass, field, asdict
 from typing import Callable, Any
 
@@ -105,21 +108,114 @@ def _settings_path() -> str:
 
 # True, wenn settings.json beim Start nicht lesbar war (die App meldet das dem Nutzer).
 LOAD_PROBLEM = False
-# True, wenn die vorhandene settings.json weder gelesen noch beiseitegelegt werden konnte
-# (z. B. von einem anderen Programm gesperrt). Dann wird in dieser Sitzung nichts
-# gespeichert – sonst überschrieben Standardwerte die Einstellungen des Nutzers.
+# True, solange die vorhandene settings.json weder gelesen noch beiseitegelegt werden konnte
+# (z. B. von einem anderen Programm gesperrt). Dann wird nichts gespeichert – sonst
+# überschrieben Standardwerte die Einstellungen des Nutzers. Jeder Speicherversuch (und
+# AppState.retry_blocked_settings) sieht nach, ob die Datei inzwischen wieder lesbar ist.
 SAVE_BLOCKED = False
+# Name, unter dem eine defekte settings.json aufgehoben wurde (für die Meldung).
+BROKEN_COPY = ""
 _SAVE_LOCK = threading.Lock()
+
+# Eine gesperrte Datei ist meist nur für einen Augenblick gesperrt (Virenscanner,
+# Profil-Abgleich bei der Anmeldung): ein paar Mal kurz erneut lesen, bevor aufgegeben wird.
+_READ_ATTEMPTS = 5
+_READ_RETRY_S = 0.4
+
+# Ergebnis eines Speicherversuchs.
+SAVE_OK = "gespeichert"
+SAVE_FAILED = "nicht gespeichert"
+# Die Datei war beim Start gesperrt und ist jetzt wieder lesbar: Statt sie mit den
+# Standardwerten dieser Sitzung zu überschreiben, wurden die Einstellungen von der Platte
+# geladen. Geschrieben wurde nichts.
+SAVE_RELOADED = "neu geladen"
 
 
 def _keep_broken_settings(path: str) -> None:
-    """Hebt eine unlesbare settings.json auf, bevor sie mit Standardwerten überschrieben wird."""
-    global LOAD_PROBLEM, SAVE_BLOCKED
+    """Hebt eine unlesbare settings.json auf, bevor sie mit Standardwerten überschrieben wird.
+    Eine frühere .defekt bleibt liegen – sie kann die einzige Kopie der Einstellungen sein."""
+    global LOAD_PROBLEM, SAVE_BLOCKED, BROKEN_COPY
     LOAD_PROBLEM = True
+    target = path + ".defekt"
+    if os.path.exists(target):
+        target = f"{path}.defekt-{datetime.datetime.now():%Y-%m-%d_%H-%M-%S}"
     try:
-        os.replace(path, path + ".defekt")
+        os.replace(path, target)
+        BROKEN_COPY = os.path.basename(target)
     except OSError:
         SAVE_BLOCKED = True
+
+
+def _read_settings_file(path: str):
+    # utf-8-sig: Windows PowerShell 5.1 und manche Editoren setzen eine Kennung (BOM) davor –
+    # die Datei galt damit als defekt und alle Einstellungen wurden zurückgesetzt.
+    with open(path, "r", encoding="utf-8-sig") as f:
+        return json.load(f)
+
+
+_HOTKEY_FIELDS = (
+    "hotkey_transcription", "hotkey_text_improver", "hotkey_dampf_ablassen",
+    "hotkey_emoji_text", "hotkey_protokoll", "hotkey_notiz",
+)
+_TEXT_FIELDS = _HOTKEY_FIELDS + (
+    "language", "last_seen_version", "transcription_backend", "local_whisper_model",
+    "openai_model_fast", "openai_model_quality", "openai_transcription_model",
+    "llm_provider", "custom_llm_base_url", "custom_llm_model", "selected_microphone",
+    "appearance_mode",
+)
+
+
+def _settings_from_data(data) -> AppSettings:
+    """Baut die Einstellungen aus dem Inhalt der Datei. Ein Wert der falschen Art (Zahl statt
+    Text, von Hand eingetragen) fällt auf den Standard zurück – früher stürzte die App damit
+    beim Binden der Tastenkürzel ab."""
+    if not isinstance(data, dict):
+        raise ValueError("settings.json enthält kein Objekt")
+    s = AppSettings()
+
+    def text(value, default: str) -> str:
+        return value if isinstance(value, str) else default
+
+    def section(name: str) -> dict:
+        value = data.get(name)
+        return value if isinstance(value, dict) else {}
+
+    for name in _TEXT_FIELDS:
+        setattr(s, name, text(data.get(name), getattr(s, name)))
+    s.has_seen_onboarding = bool(data.get("has_seen_onboarding", s.has_seen_onboarding))
+    s.custom_llm_disable_thinking = bool(
+        data.get("custom_llm_disable_thinking", s.custom_llm_disable_thinking)
+    )
+    s.local_ai_auto = bool(data.get("local_ai_auto", s.local_ai_auto))
+
+    ti = section("text_improvement")
+    terms = ti.get("custom_terms") or []
+    s.text_improvement = TextImprovementSettings(
+        system_prompt=text(ti.get("system_prompt"), ""),
+        custom_terms=[str(t) for t in terms if str(t).strip()] if isinstance(terms, list) else [],
+        context=text(ti.get("context"), ""),
+        tone=text(ti.get("tone"), "neutral"),
+        custom_name=text(ti.get("custom_name"), ""),
+    )
+
+    da = section("dampf_ablassen")
+    s.dampf_ablassen = DampfAblassenSettings(
+        system_prompt=text(da.get("system_prompt"), ""),
+        custom_name=text(da.get("custom_name"), ""),
+    )
+
+    et = section("emoji_text")
+    s.emoji_text = EmojiTextSettings(
+        emoji_density=text(et.get("emoji_density"), "mittel"),
+        custom_name=text(et.get("custom_name"), ""),
+    )
+
+    pr = section("protokoll")
+    s.protokoll = ProtokollSettings(
+        system_prompt=text(pr.get("system_prompt"), ""),
+        custom_name=text(pr.get("custom_name"), ""),
+    )
+    return s
 
 
 def _load_settings() -> AppSettings:
@@ -127,76 +223,90 @@ def _load_settings() -> AppSettings:
     path = _settings_path()
     if not os.path.exists(path):
         return AppSettings()
-    try:
+    for attempt in range(_READ_ATTEMPTS):
         try:
-            with open(path, "r", encoding="utf-8") as f:
-                data = json.load(f)
+            return _settings_from_data(_read_settings_file(path))
+        except FileNotFoundError:
+            return AppSettings()             # zwischen Nachsehen und Öffnen verschwunden
         except OSError:
             # Nicht lesbar heißt nicht defekt: Die Datei kann nur gerade gesperrt sein.
-            LOAD_PROBLEM = True
-            SAVE_BLOCKED = True
+            if attempt + 1 < _READ_ATTEMPTS:
+                time.sleep(_READ_RETRY_S)
+        except Exception:
+            _keep_broken_settings(path)
             return AppSettings()
-        if not isinstance(data, dict):
-            raise ValueError("settings.json enthält kein Objekt")
-        s = AppSettings()
-        s.language = data.get("language", s.language)
-        s.has_seen_onboarding = data.get("has_seen_onboarding", s.has_seen_onboarding)
-        s.last_seen_version = data.get("last_seen_version", s.last_seen_version)
-        s.hotkey_transcription = data.get("hotkey_transcription", s.hotkey_transcription)
-        s.hotkey_text_improver = data.get("hotkey_text_improver", s.hotkey_text_improver)
-        s.hotkey_dampf_ablassen = data.get("hotkey_dampf_ablassen", s.hotkey_dampf_ablassen)
-        s.hotkey_emoji_text = data.get("hotkey_emoji_text", s.hotkey_emoji_text)
-        s.hotkey_protokoll = data.get("hotkey_protokoll", s.hotkey_protokoll)
-        s.hotkey_notiz = data.get("hotkey_notiz", s.hotkey_notiz)
-        s.transcription_backend = data.get("transcription_backend", s.transcription_backend)
-        s.local_whisper_model = data.get("local_whisper_model", s.local_whisper_model)
-        s.openai_model_fast = data.get("openai_model_fast", s.openai_model_fast)
-        s.openai_model_quality = data.get("openai_model_quality", s.openai_model_quality)
-        s.openai_transcription_model = data.get("openai_transcription_model", s.openai_transcription_model)
-        s.llm_provider = data.get("llm_provider", s.llm_provider)
-        s.custom_llm_base_url = data.get("custom_llm_base_url", s.custom_llm_base_url)
-        s.custom_llm_model = data.get("custom_llm_model", s.custom_llm_model)
-        s.custom_llm_disable_thinking = bool(
-            data.get("custom_llm_disable_thinking", s.custom_llm_disable_thinking)
-        )
-        s.local_ai_auto = bool(data.get("local_ai_auto", s.local_ai_auto))
-        s.selected_microphone = data.get("selected_microphone", s.selected_microphone)
-        s.appearance_mode = data.get("appearance_mode", s.appearance_mode)
+    LOAD_PROBLEM = True
+    SAVE_BLOCKED = True
+    return AppSettings()
 
-        ti = data.get("text_improvement") or {}
-        terms = ti.get("custom_terms") or []
-        s.text_improvement = TextImprovementSettings(
-            system_prompt=ti.get("system_prompt", ""),
-            custom_terms=[str(t) for t in terms if str(t).strip()] if isinstance(terms, list) else [],
-            context=ti.get("context", ""),
-            tone=ti.get("tone", "neutral"),
-            custom_name=ti.get("custom_name", ""),
-        )
 
-        da = data.get("dampf_ablassen") or {}
-        s.dampf_ablassen = DampfAblassenSettings(
-            system_prompt=da.get("system_prompt", ""),
-            custom_name=da.get("custom_name", ""),
-        )
+def _copy_settings(target: AppSettings, source: AppSettings) -> None:
+    """Übernimmt alle Werte in das vorhandene Objekt – Fenster und Hintergrund-Threads
+    halten es fest, ein neues Objekt bekämen sie nicht mit."""
+    for f in dataclasses.fields(AppSettings):
+        setattr(target, f.name, getattr(source, f.name))
 
-        et = data.get("emoji_text") or {}
-        s.emoji_text = EmojiTextSettings(
-            emoji_density=et.get("emoji_density", "mittel"),
-            custom_name=et.get("custom_name", ""),
-        )
 
-        pr = data.get("protokoll") or {}
-        s.protokoll = ProtokollSettings(
-            system_prompt=pr.get("system_prompt", ""),
-            custom_name=pr.get("custom_name", ""),
-        )
-        return s
+def _retry_blocked(s: AppSettings, path: str) -> str:
+    """Sieht nach, ob die beim Start gesperrte settings.json wieder zugänglich ist
+    (Aufruf nur unter _SAVE_LOCK). Rückgabe:
+
+      SAVE_FAILED    weiterhin gesperrt – nichts anfassen.
+      SAVE_RELOADED  wieder lesbar: Die Einstellungen von der Platte gelten ab jetzt (in ``s``
+                     übernommen). Was in dieser Sitzung auf Basis der Standardwerte geändert
+                     wurde, ist verworfen – sicherer, als die echten Einstellungen des Nutzers
+                     mit einem Gemisch aus Standardwerten und Änderungen zu überschreiben.
+      "frei"         Die Datei ist weg oder defekt und beiseitegelegt: Speichern ist wieder
+                     erlaubt.
+    """
+    global SAVE_BLOCKED
+    if not os.path.exists(path):
+        SAVE_BLOCKED = False
+        return "frei"
+    try:
+        loaded = _settings_from_data(_read_settings_file(path))
+    except FileNotFoundError:
+        SAVE_BLOCKED = False
+        return "frei"
+    except OSError:
+        return SAVE_FAILED
     except Exception:
-        _keep_broken_settings(path)
-        return AppSettings()
+        SAVE_BLOCKED = False
+        _keep_broken_settings(path)          # setzt SAVE_BLOCKED wieder, wenn es nicht geht
+        return SAVE_FAILED if SAVE_BLOCKED else "frei"
+    _copy_settings(s, loaded)
+    SAVE_BLOCKED = False
+    return SAVE_RELOADED
 
 
-def _save_settings(s: AppSettings) -> None:
+def _write_settings(s: AppSettings) -> str:
+    """Speichert die Einstellungen. Rückgabe: SAVE_OK, SAVE_FAILED oder SAVE_RELOADED."""
+    path = _settings_path()
+    # Erst vollständig in eine Nebendatei schreiben, dann ersetzen: Ein Absturz mitten im
+    # Schreiben oder zwei Threads zugleich hinterlassen sonst eine halbe settings.json.
+    # Die Daten entstehen erst unter der Sperre – sonst könnte von zwei gleichzeitigen
+    # Speichervorgängen der ältere Stand zuletzt geschrieben werden.
+    with _SAVE_LOCK:
+        if SAVE_BLOCKED:
+            state = _retry_blocked(s, path)
+            if state != "frei":
+                return state
+        try:
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(_settings_data(s), f, ensure_ascii=False, indent=2)
+            os.replace(tmp, path)
+            return SAVE_OK
+        except Exception:
+            return SAVE_FAILED
+
+
+def _save_settings(s: AppSettings) -> bool:
+    """Speichert die Einstellungen. True = sie stehen jetzt auf der Platte."""
+    return _write_settings(s) == SAVE_OK
+
+
+def _settings_data(s: AppSettings) -> dict:
     data = {
         "language": s.language,
         "has_seen_onboarding": s.has_seen_onboarding,
@@ -224,33 +334,31 @@ def _save_settings(s: AppSettings) -> None:
         "emoji_text": asdict(s.emoji_text),
         "protokoll": asdict(s.protokoll),
     }
-    # Erst vollständig in eine Nebendatei schreiben, dann ersetzen: Ein Absturz mitten im
-    # Schreiben oder zwei Threads zugleich hinterlassen sonst eine halbe settings.json.
-    if SAVE_BLOCKED:
-        return
-    path = _settings_path()
-    with _SAVE_LOCK:
-        try:
-            tmp = path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False, indent=2)
-            os.replace(tmp, path)
-        except Exception:
-            pass
+    return data
 
 
 LOCAL_AI_SETUP_FILE = "lokale_ki_einrichten.json"
+
+
+def _has_openai_key() -> bool:
+    """Ist ein OpenAI-Schlüssel hinterlegt? (Dieselbe Frage stellt local_ai_setup.needs_local_ai.)"""
+    try:
+        return bool((credentials_service.load_api_key() or "").strip())
+    except Exception:
+        return False
 
 
 def _apply_local_ai_setup(s: AppSettings) -> bool:
     """Übernimmt einmalig, was der Installer für die lokale KI eingerichtet hat.
 
     Der Installer legt dazu eine kleine Datei neben settings.json ab (Anbieter,
-    Adresse, Modell). Sie wird beim nächsten Start übernommen und gelöscht.
+    Adresse, Modell). Sie wird beim nächsten Start übernommen und gelöscht – außer die
+    Einstellungen ließen sich gerade nicht speichern: Dann bleibt sie für den nächsten Start.
     """
     path = os.path.join(os.path.dirname(_settings_path()), LOCAL_AI_SETUP_FILE)
     if not os.path.exists(path):
         return False
+    keep = False
     try:
         with open(path, "r", encoding="utf-8-sig") as f:
             data = json.load(f)
@@ -261,18 +369,26 @@ def _apply_local_ai_setup(s: AppSettings) -> bool:
             # Der Nutzer hat schon einen eigenen Server mit Modell eingerichtet (z. B. vor
             # einem Update): seine Wahl bleibt, die Vorgabe des Setups wird nur verworfen.
             return False
+        if _has_openai_key():
+            # Wer einen OpenAI-Schlüssel hinterlegt hat, arbeitet online – ein Update stellt
+            # ihn nicht ungefragt auf die lokale KI um (gleiche Regel wie die Automatik).
+            return False
+        if SAVE_BLOCKED:
+            keep = True                      # Einstellungen gerade nicht lesbar: später
+            return False
         s.llm_provider = "custom"
         s.custom_llm_base_url = str(data.get("base_url", "")).strip() or s.custom_llm_base_url
         s.custom_llm_model = model
-        _save_settings(s)
+        keep = _write_settings(s) != SAVE_OK
         return True
     except Exception:
         return False
     finally:
-        try:
-            os.remove(path)
-        except OSError:
-            pass
+        if not keep:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
 
 
 # ------------------------------------------------------------------
@@ -292,6 +408,55 @@ def _apply_model_overrides(s: AppSettings) -> None:
     transcription_service.set_transcription_model(s.openai_transcription_model)
 
 
+def _lm_studio_models_on_disk() -> bool:
+    """Liegt schon mindestens ein Sprachmodell im Datenordner von LM Studio?"""
+    folder = os.path.join(os.path.expanduser("~"), ".lmstudio", "models")
+    try:
+        for _root, _dirs, files in os.walk(folder):
+            if any(name.lower().endswith(".gguf") for name in files):
+                return True
+    except OSError:
+        pass
+    return False
+
+
+def _local_ai_installed() -> bool:
+    """LM Studio und ein Modell sind schon da – der Start muss dann nur noch den Server
+    starten und das Modell laden. Rückfall für _setup_needs_download."""
+    from services import local_server
+    try:
+        return bool(local_server.find_app()) and _lm_studio_models_on_disk()
+    except Exception:
+        return False
+
+
+def _setup_needs_download(settings: AppSettings) -> bool:
+    """Steht eine echte Ersteinrichtung an (LM Studio fehlt, ein Modell muss geladen werden)?
+    Die Antwort gehört nach local_ai_setup (``download_pending``); kennt das Modul die Frage
+    noch nicht, entscheidet der Blick auf die Platte hier."""
+    from services import local_ai_setup
+    pending = getattr(local_ai_setup, "download_pending", None)
+    if callable(pending):
+        try:
+            return bool(pending(settings))
+        except Exception:
+            return True                      # im Zweifel sichtbar und gesperrt, wie bisher
+    return not _local_ai_installed()
+
+
+def _setup_is_installing() -> bool:
+    """Lädt oder installiert der laufende Durchgang gerade wirklich etwas? Erkannt an
+    local_ai_setup.is_installing() – oder daran, dass ein Fortschritt gemeldet wird."""
+    from services import local_ai_setup
+    installing = getattr(local_ai_setup, "is_installing", None)
+    try:
+        if callable(installing) and installing():
+            return True
+    except Exception:
+        pass
+    return local_ai_setup.status.progress is not None
+
+
 class AppState:
     def __init__(self):
         self.settings: AppSettings = _load_settings()
@@ -302,6 +467,19 @@ class AppState:
         # Einmalige Nutzer-Benachrichtigung (z. B. "API Key fehlt") —
         # Abnehmer (Tray) zeigt sie an und setzt sie auf None zurück.
         self.notification: str | None = None
+        # Meldungen, die nicht verloren gehen dürfen (Einstellungen nicht lesbar, Kürzel
+        # ungültig): Sie warten, bis das Tray-Symbol sie abholt, und werden von einer
+        # späteren Benachrichtigung nicht überschrieben.
+        self._notices: list[str] = []
+        # Dauerhafter Hinweis für die Statuszeile des Hauptfensters (None = keiner).
+        self.status_notice: str | None = None
+        # Kürzel aus den Einstellungen, die nicht gebunden wurden ("Funktion: Grund").
+        self.hotkey_problems: list[str] = []
+        # Ergebnis des letzten Speicherns (SAVE_OK, SAVE_FAILED, SAVE_RELOADED).
+        self.last_save: str = SAVE_OK
+        # True: Die lokale KI ist schon eingerichtet und startet nur (Server, Modell laden).
+        # Das läuft still im Hintergrund, die App ist dabei nicht gesperrt.
+        self._setup_quiet = False
         self._subscribers: list[AppStateCallback] = []
         self._target_hwnd: int = 0
         # Empfänger für diktierten Text der Notiz (das Notiz-Fenster); wird aus einem
@@ -331,6 +509,21 @@ class AppState:
                 cb(self)
             except Exception:
                 pass
+
+    def add_notice(self, message: str, status: str | None = None) -> None:
+        """Meldung, die den Nutzer sicher erreichen soll: Sie wartet in einer eigenen Liste
+        auf das Tray-Symbol. ``status`` erscheint zusätzlich dauerhaft in der Statuszeile."""
+        with self._lock:
+            self._notices.append(message)
+            if status is not None:
+                self.status_notice = status
+        self._notify()
+
+    def take_notices(self) -> list[str]:
+        """Übergibt die wartenden Meldungen an den, der sie anzeigt (das Tray-Symbol)."""
+        with self._lock:
+            notices, self._notices = self._notices, []
+        return notices
 
     # ------------------------------------------------------------------
     # Computed
@@ -392,10 +585,36 @@ class AppState:
         dann ist Blitzdiktat noch nicht benutzbar. None = alles bereit."""
         from services import local_ai_setup, local_transcription_service
         if local_ai_setup.is_working():
-            return local_ai_setup.status.message or "Lokale KI wird eingerichtet …"
+            if self._setup_quiet and _setup_is_installing():
+                # Aus dem stillen Start ist doch ein Download geworden:
+                # ab jetzt ist es eine Einrichtung – sichtbar und gesperrt.
+                self._setup_quiet = False
+            if not self._setup_quiet:
+                return local_ai_setup.status.message or "Lokale KI wird eingerichtet …"
         if local_transcription_service.is_preloading() and self.settings.transcription_backend == "local":
             return "Lade das Spracherkennungs-Modell (ca. 500 MB) …"
         return None
+
+    def local_ai_starting(self) -> str | None:
+        """Text, solange die schon eingerichtete lokale KI im Hintergrund startet (Server
+        starten, Modell laden). Das reine Diktat geht dabei schon; nur die Funktionen mit
+        Text-KI müssen warten. None = sie startet nicht (mehr)."""
+        from services import local_ai_setup
+        if self._setup_quiet and local_ai_setup.is_working() and self.setup_busy() is None:
+            return local_ai_setup.status.message or "Lokale KI startet …"
+        return None
+
+    def _local_ai_blocks_start(self) -> bool:
+        """Funktionen mit Text-KI vor der Aufnahme abweisen, solange die lokale KI noch
+        startet – sonst scheiterte die Verarbeitung erst nach dem Sprechen."""
+        if not self.local_ai_starting():
+            return False
+        self.notification = (
+            "Die lokale KI startet noch – bitte in ein paar Sekunden noch einmal versuchen. "
+            "Das reine Diktat und die Notiz gehen schon."
+        )
+        self._notify()
+        return True
 
     def start_workflow(self, wtype: WorkflowType) -> None:
         busy = self.setup_busy()
@@ -417,6 +636,8 @@ class AppState:
         # sie, vor der Aufnahme melden – sonst fiel es erst nach dem Sprechen
         # auf und das Diktat war verloren.
         if wtype not in (WorkflowType.TRANSCRIPTION, WorkflowType.NOTIZ):
+            if self._local_ai_blocks_start():
+                return
             from services import llm_service
             problem = llm_service.config_problem()
             if problem:
@@ -436,9 +657,11 @@ class AppState:
         local_model = s.local_whisper_model
         device = find_device_index(s.selected_microphone)
 
-        all_terms = list(dict.fromkeys(
-            s.text_improvement.custom_terms + vocabulary_service.get_learned_terms()
-        ))
+        # Nur die selbst eingetragenen Begriffe: Sie gelten als bestätigt und dürfen den
+        # Text korrigieren. Das gelernte Vokabular lesen Hinweis und Korrektur selbst frisch
+        # ein – ein Schnappschuss von hier gälte sonst als bestätigt, auch wenn es noch
+        # ungeprüft ist oder während der Aufnahme gelöscht wurde.
+        all_terms = list(s.text_improvement.custom_terms)
 
         if wtype == WorkflowType.TRANSCRIPTION:
             workflow = TranscriptionWorkflow(
@@ -504,6 +727,8 @@ class AppState:
             return
         if self._processing_blocks_start():
             return
+        if self._local_ai_blocks_start():
+            return
         from services import llm_service
         problem = (None if self.is_configured else self.config_error) or llm_service.config_problem()
         if problem:
@@ -512,9 +737,11 @@ class AppState:
             return
         self._stop_active()
         s = self.settings
-        all_terms = list(dict.fromkeys(
-            s.text_improvement.custom_terms + vocabulary_service.get_learned_terms()
-        ))
+        # Nur die selbst eingetragenen Begriffe: Sie gelten als bestätigt und dürfen den
+        # Text korrigieren. Das gelernte Vokabular lesen Hinweis und Korrektur selbst frisch
+        # ein – ein Schnappschuss von hier gälte sonst als bestätigt, auch wenn es noch
+        # ungeprüft ist oder während der Aufnahme gelöscht wurde.
+        all_terms = list(s.text_improvement.custom_terms)
         workflow = ProtokollWorkflow(
             settings=s.protokoll,
             language=s.language,
@@ -539,19 +766,64 @@ class AppState:
             self.active_workflow = None
         self._notify()
 
-    def save_settings(self) -> None:
-        _save_settings(self.settings)
-        _apply_model_overrides(self.settings)
-        self._rebind_hotkeys()
+    def save_settings(self) -> bool:
+        """Speichert die Einstellungen und übernimmt sie. True = sie stehen auf der Platte.
 
-    def save_ai_settings(self) -> None:
+        False heißt: nicht gespeichert (``last_save`` sagt, warum). Bei SAVE_RELOADED war die
+        Datei beim Start gesperrt und ist jetzt wieder lesbar – dann gelten ab sofort die
+        Einstellungen von der Platte, und die gerade versuchte Änderung ist verworfen.
+        """
+        self.last_save = _write_settings(self.settings)
+        if self.last_save == SAVE_RELOADED:
+            self._settings_reloaded()
+        else:
+            _apply_model_overrides(self.settings)
+            self._rebind_hotkeys()
+        self._notify()                       # Kacheln und Tray-Menü zeigen die neuen Kürzel sofort
+        return self.last_save == SAVE_OK
+
+    def save_ai_settings(self) -> bool:
         """Speichert und übernimmt die KI-Einstellungen – ohne die Tastenkürzel neu zu binden
         (für Aufrufe aus Hintergrund-Threads)."""
-        _save_settings(self.settings)
+        self.last_save = _write_settings(self.settings)
+        if self.last_save == SAVE_RELOADED:
+            self._settings_reloaded()
+            self._notify()
+        else:
+            _apply_model_overrides(self.settings)
+        return self.last_save == SAVE_OK
+
+    def retry_blocked_settings(self) -> bool:
+        """Waren die Einstellungen beim Start gesperrt, wird hier nachgesehen, ob sie
+        inzwischen lesbar sind – dann gelten sie ab sofort. True = es ist nichts mehr gesperrt."""
+        if not SAVE_BLOCKED:
+            return True
+        with _SAVE_LOCK:
+            state = _retry_blocked(self.settings, _settings_path()) if SAVE_BLOCKED else "frei"
+        if state == SAVE_RELOADED:
+            self._settings_reloaded()
+            self._notify()
+        return not SAVE_BLOCKED
+
+    def _settings_reloaded(self) -> None:
+        """Die Einstellungen kamen gerade frisch von der Platte: übernehmen und melden."""
         _apply_model_overrides(self.settings)
+        self._rebind_hotkeys()
+        self.add_notice(
+            "Die Einstellungen sind wieder lesbar und wurden geladen. Änderungen aus der Zeit "
+            "davor wurden nicht gespeichert – bitte bei Bedarf wiederholen.",
+            status="",
+        )
 
     def start_local_ai_setup(self, force: bool = False) -> None:
-        """Richtet die lokale KI im Hintergrund ein bzw. prüft sie (siehe local_ai_setup)."""
+        """Richtet die lokale KI im Hintergrund ein bzw. prüft sie (siehe local_ai_setup).
+
+        Ist schon alles da (LM Studio installiert, ein Modell auf der Platte), ist das ein
+        gewöhnlicher Start: Server starten, Modell laden. Der läuft still – ohne Fenster, ohne
+        Sperre; das reine Diktat ist sofort benutzbar. Gesperrt wird nur, wenn wirklich etwas
+        eingerichtet wird (LM Studio fehlt, ein Modell muss geladen werden) oder der Nutzer
+        die Einrichtung selbst angestoßen hat (force).
+        """
         from services import local_ai_setup
         if not getattr(AppState, "_setup_listener_added", False):
             local_ai_setup.subscribe(lambda status: self._notify())
@@ -562,7 +834,9 @@ class AppState:
             self._notify()
 
         if (local_ai_setup.needs_local_ai(self.settings) or force) and not local_ai_setup.is_running():
-            local_ai_setup.mark_starting()             # ab jetzt gesperrt, bis alles fertig ist
+            self._setup_quiet = not force and not _setup_needs_download(self.settings)
+            if not self._setup_quiet:
+                local_ai_setup.mark_starting()         # ab jetzt gesperrt, bis alles fertig ist
 
         def worker() -> None:
             try:
@@ -608,9 +882,16 @@ class AppState:
     def _rebind_hotkeys(self) -> None:
         self.hotkey_service.unregister_all()
         s = self.settings
+        problems: list[str] = []
 
         def _bind(combo: str, wtype: WorkflowType) -> None:
             if not combo:
+                return
+            # Nur brauchbare Kürzel binden: "+" (aus einer älteren Version) passte auf jeden
+            # Tastendruck, eine Zahl statt Text ließ die App beim Start abstürzen.
+            reason = HotkeyService.problem(combo)
+            if reason:
+                problems.append(f"{wtype.display_name}: {reason}")
                 return
             self.hotkey_service.register(
                 combo,
@@ -626,6 +907,7 @@ class AppState:
         _bind(s.hotkey_dampf_ablassen, WorkflowType.DAMPF_ABLASSEN)
         _bind(s.hotkey_emoji_text, WorkflowType.EMOJI_TEXT)
         _bind(s.hotkey_protokoll, WorkflowType.PROTOKOLL)
+        self.hotkey_problems = problems
 
     def _hotkey_press(self, wtype: WorkflowType) -> None:
         # Zielfenster sofort erfassen (schneller Win32-Call), damit der
@@ -719,7 +1001,9 @@ class AppState:
             terms = loop.run_until_complete(llm_service.extract_terms(text))
             loop.close()
             if terms:
-                vocabulary_service.add_terms(terms)
+                vocabulary_service.add_terms(
+                    terms, known_terms=list(self.settings.text_improvement.custom_terms),
+                )
         except Exception:
             pass
 

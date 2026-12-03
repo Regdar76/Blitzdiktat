@@ -127,9 +127,13 @@ def test_defekte_datei_die_sich_nicht_beiseitelegen_laesst_bleibt_unangetastet(m
     with monkeypatch.context() as m:
         m.setattr(app_state.os, "replace", lambda a, b: (_ for _ in ()).throw(PermissionError("gesperrt")))
         app_state._load_settings()
-    assert app_state.LOAD_PROBLEM is True and app_state.SAVE_BLOCKED is True
-    app_state._save_settings(app_state.AppSettings())
-    assert open(path, encoding="utf-8").read() == "{kaputt"
+        assert app_state.LOAD_PROBLEM is True and app_state.SAVE_BLOCKED is True
+        assert app_state._save_settings(app_state.AppSettings()) is False      # weiterhin gesperrt
+        assert open(path, encoding="utf-8").read() == "{kaputt"
+    # Sperre weg: Der nächste Speicherversuch legt die defekte Datei erst beiseite.
+    assert app_state._save_settings(app_state.AppSettings()) is True
+    assert open(path + ".defekt", encoding="utf-8").read() == "{kaputt"
+    assert app_state.SAVE_BLOCKED is False
 
 
 # ── Rohtext-Sicherung ───────────────────────────────────────────────────────

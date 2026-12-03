@@ -581,7 +581,15 @@ class SettingsWindow(ctk.CTkToplevel):
     def _save_vocabulary(self) -> None:
         from services import vocabulary_service
         raw = self._vocab_box.get("1.0", "end").strip()
-        count, fixes = vocabulary_service.save_user_list(raw.splitlines())
+        try:
+            count, fixes = vocabulary_service.save_user_list(raw.splitlines())
+        except vocabulary_service.VocabularyWriteError:
+            # Liste nicht neu einlesen: Was im Feld steht, ist noch nicht gespeichert.
+            self._show_toast(
+                "⚠️  Vokabular nicht gespeichert – die Datei lässt sich gerade nicht schreiben "
+                "(gesperrt oder schreibgeschützt?). Bitte gleich noch einmal versuchen.", error=True,
+            )
+            return
         # Liste neu anzeigen: gelöschte Varianten erscheinen jetzt als "falsch -> richtig".
         self._vocab_box.delete("1.0", "end")
         self._vocab_box.insert("1.0", "\n".join(vocabulary_service.user_lines()))
@@ -590,7 +598,13 @@ class SettingsWindow(ctk.CTkToplevel):
 
     def _clear_vocabulary(self) -> None:
         from services import vocabulary_service
-        vocabulary_service.clear()
+        try:
+            vocabulary_service.clear()
+        except vocabulary_service.VocabularyWriteError:
+            self._show_toast(
+                "⚠️  Vokabular nicht gelöscht – die Datei lässt sich gerade nicht schreiben.", error=True,
+            )
+            return
         self._vocab_box.delete("1.0", "end")
         self._show_toast("Vokabular gelöscht ✓")
 
@@ -598,12 +612,12 @@ class SettingsWindow(ctk.CTkToplevel):
         mode = self._appearance_map.get(label, "System")
         ctk.set_appearance_mode(mode)
         self._app.settings.appearance_mode = mode
-        self._app.save_settings()
+        self._save_now()
 
     def _on_mic_change(self, label: str) -> None:
         _DEFAULT = "Standard (Systemstandard)"
         self._app.settings.selected_microphone = "" if label == _DEFAULT else label
-        self._app.save_settings()
+        self._save_now()
 
     def _refresh_mics(self, default_label: str) -> None:
         self._mic_devices = list_input_devices()
@@ -612,7 +626,7 @@ class SettingsWindow(ctk.CTkToplevel):
         if self._mic_var.get() not in labels:
             self._mic_var.set(default_label)
             self._app.settings.selected_microphone = ""
-            self._app.save_settings()
+            self._save_now()
 
     def _model_status_text(self, model_name: str) -> str:
         if is_model_cached(model_name):
@@ -621,14 +635,14 @@ class SettingsWindow(ctk.CTkToplevel):
 
     def _on_backend_change(self) -> None:
         self._app.settings.transcription_backend = self._backend_var.get()
-        self._app.save_settings()
+        self._save_now()
 
     def _on_model_change(self, label: str) -> None:
         idx = self._model_labels.index(label)
         model_name = self._model_names[idx]
         previous = self._app.settings.local_whisper_model
         self._app.settings.local_whisper_model = model_name
-        self._app.save_settings()
+        self._save_now()
         if previous and previous != model_name:
             # Altes Modell aus dem RAM werfen — sonst liegen z. B. medium
             # (1,5 GB) und large-v3 (3 GB) gleichzeitig im Speicher.
@@ -640,13 +654,13 @@ class SettingsWindow(ctk.CTkToplevel):
         self._app.settings.openai_model_fast = (
             "" if label == self._llm_std_fast else label
         )
-        self._app.save_settings()
+        self._save_now()
 
     def _on_llm_quality_change(self, label: str) -> None:
         self._app.settings.openai_model_quality = (
             "" if label == self._llm_std_quality else label
         )
-        self._app.save_settings()
+        self._save_now()
 
     # ---- Eigener KI-Server ---------------------------------------------
 
@@ -658,16 +672,56 @@ class SettingsWindow(ctk.CTkToplevel):
             return "⚠️  Noch kein Modell gewählt: „Verbinden und speichern“ klicken."
         return f"Aktiv: {s.custom_llm_model}"
 
-    def _sync_ai_snapshot(self) -> None:
-        """Merkt sich, welche KI-Einstellungen die Felder gerade zeigen. „Einstellungen
-        speichern“ übernimmt nur Felder, die der Nutzer danach geändert hat – sonst
-        überschriebe ein altes Feld, was die automatische Einrichtung inzwischen gesetzt hat."""
+    def _save_now(self) -> bool:
+        """Speichert die Einstellungen und sagt es, wenn das nicht geklappt hat.
+        True = gespeichert."""
+        import app_state
+        if self._app.save_settings():
+            return True
+        if getattr(self._app, "last_save", "") == app_state.SAVE_RELOADED:
+            # Die Datei war beim Start gesperrt und ist jetzt wieder lesbar: Es gelten die
+            # Einstellungen von der Platte. Dieses Fenster zeigt noch die Standardwerte von
+            # vorhin – ein zweites Speichern überschriebe damit die echten Einstellungen.
+            self._stale = True
+            self._show_toast(
+                "⚠️  Nicht gespeichert: Die Einstellungen waren gesperrt und wurden gerade neu "
+                "geladen. Dieses Fenster schließt sich – bitte neu öffnen und die Änderung wiederholen.",
+                error=True,
+            )
+            self.after(6000, self.destroy)
+        else:
+            self._show_toast(
+                "⚠️  Nicht gespeichert – die Einstellungsdatei lässt sich gerade nicht schreiben "
+                "(gesperrt?). Die Änderung gilt nur bis zum Beenden.",
+                error=True,
+            )
+        return False
+
+    def _ai_field_values(self) -> tuple[str, str, str]:
+        """Anbieter, Adresse und Modell, wie sie gerade in den Feldern stehen."""
         from services import llm_service
-        s = self._app.settings
+        return (
+            self._provider_var.get(),
+            llm_service.normalize_base_url(self._custom_url_entry.get()) or llm_service.DEFAULT_CUSTOM_BASE_URL,
+            self._custom_model_var.get().strip(),
+        )
+
+    def _sync_ai_snapshot(self, provider: bool = True, url: bool = True, model: bool = True) -> None:
+        """Merkt sich, was die KI-Felder gerade zeigen. „Einstellungen speichern“ übernimmt
+        nur Felder, die der Nutzer danach geändert hat – sonst überschriebe ein altes Feld,
+        was die automatische Einrichtung inzwischen gesetzt hat.
+
+        Gemerkt wird der Feldwert, nicht die Einstellung: Ändert der Hintergrund die
+        Einstellung, während das Feld noch den alten Wert zeigt, gilt das alte Feld sonst
+        als Eingabe des Nutzers. Aufrufer nennen nur die Felder, die gerade gespeichert oder
+        frisch angezeigt wurden – ein getipptes, noch nicht gespeichertes Feld bleibt „geändert“.
+        """
+        now = self._ai_field_values()
+        old = getattr(self, "_ai_snapshot", now)
         self._ai_snapshot = (
-            s.llm_provider,
-            llm_service.normalize_base_url(s.custom_llm_base_url) or llm_service.DEFAULT_CUSTOM_BASE_URL,
-            s.custom_llm_model,
+            now[0] if provider else old[0],
+            now[1] if url else old[1],
+            now[2] if model else old[2],
         )
 
     def _show_ai_settings(self) -> None:
@@ -684,8 +738,8 @@ class SettingsWindow(ctk.CTkToplevel):
     def _on_provider_change(self) -> None:
         self._app.settings.llm_provider = self._provider_var.get()
         self._app.settings.local_ai_auto = False      # manuelle Wahl: Automatik bleibt aus
-        self._app.save_settings()
-        self._sync_ai_snapshot()
+        self._save_now()
+        self._sync_ai_snapshot(url=False, model=False)     # nur der Anbieter wurde gespeichert
         self._custom_status.configure(
             text=self._custom_status_idle_text(), text_color=("#6B7280", "#9CA3AF"),
         )
@@ -758,7 +812,10 @@ class SettingsWindow(ctk.CTkToplevel):
         """Hält die Statuszeile aktuell und sperrt die KI-Einstellungen, solange die Einrichtung läuft."""
         if not self.winfo_exists():
             return
-        busy = self._app.setup_busy() is not None
+        # Auch der stille Start der lokalen KI (ohne Sperre der App) stellt Anbieter und
+        # Modell ein – so lange bleiben die KI-Einstellungen hier zu.
+        from services import local_ai_setup
+        busy = self._app.setup_busy() is not None or local_ai_setup.is_working()
         self._auto_status.configure(text=self._auto_status_text())
         state = "disabled" if busy else "normal"
         self._auto_btn.configure(state=state)
@@ -803,7 +860,7 @@ class SettingsWindow(ctk.CTkToplevel):
             or llm_service.DEFAULT_CUSTOM_BASE_URL
         self._provider_var.set(llm_service.PROVIDER_CUSTOM)
         self._custom_model_var.set(model_id)
-        self._app.save_settings()
+        self._save_now()
         self._sync_ai_snapshot()
         self._custom_status.configure(
             text=self._custom_status_idle_text(), text_color=("#6B7280", "#9CA3AF"),
@@ -833,7 +890,7 @@ class SettingsWindow(ctk.CTkToplevel):
             self._set_model_choices(result["models"])
             if self._app.heal_local_model(result["models"]):
                 self._custom_model_var.set(self._app.settings.custom_llm_model)
-                self._sync_ai_snapshot()
+                self._sync_ai_snapshot(provider=False, url=False)
                 self._custom_status.configure(
                     text=self._custom_status_idle_text(), text_color=("#6B7280", "#9CA3AF"),
                 )
@@ -856,7 +913,7 @@ class SettingsWindow(ctk.CTkToplevel):
 
         if "error" in result:
             s.custom_llm_model = self._custom_model_var.get().strip()
-            self._app.save_settings()
+            self._save_now()
             reason = result.get("reason", "")
             self._custom_status.configure(
                 text="❌  Server nicht erreichbar" + (f": {reason}" if reason else ".")
@@ -876,7 +933,7 @@ class SettingsWindow(ctk.CTkToplevel):
         self._custom_model_box.configure(values=models or [""])
         self._custom_model_var.set(chosen)
         s.custom_llm_model = chosen
-        self._app.save_settings()
+        self._save_now()
         if not models:
             self._custom_status.configure(
                 text="⚠️  Verbunden, aber der Server meldet kein Modell. Bitte dort eines laden.",
@@ -905,20 +962,27 @@ class SettingsWindow(ctk.CTkToplevel):
     def _hotkey_problem(self, hotkeys: dict[str, str]) -> str | None:
         """Erste Beanstandung an den eingegebenen Tastenkürzeln (None = alle in Ordnung)."""
         from services.hotkey_service import HotkeyService
-        seen: dict[frozenset, str] = {}
+        checked: list[tuple[str, str]] = []
         for name, combo in hotkeys.items():
             problem = HotkeyService.problem(combo)
             if problem:
                 return f"Tastenkürzel für {name}: {problem}"
+            for other_name, other in checked:
+                clash = HotkeyService.overlap(other, combo)
+                if clash == "same":
+                    return f"Tastenkürzel doppelt vergeben: {other_name} und {name}"
+                if clash == "subset":
+                    # Strg+R steckt in Strg+Umschalt+R: Beim Drücken passten beide.
+                    return (f"Tastenkürzel überschneiden sich: {other_name} ({other}) und {name} "
+                            f"({combo}) – das eine steckt im anderen. Bitte eines ändern.")
             if combo:
-                keys = HotkeyService._parse(combo)
-                if keys in seen:
-                    return f"Tastenkürzel doppelt vergeben: {seen[keys]} und {name}"
-                seen[keys] = name
+                checked.append((name, combo))
         return None
 
     def _save(self) -> None:
         s = self._app.settings
+        if getattr(self, "_stale", False):
+            return                       # das Fenster zeigt veraltete Werte und schließt sich gleich
 
         hotkeys = {
             "Blitzdiktat": self._hk_transcription.get().strip(),
@@ -932,6 +996,14 @@ class SettingsWindow(ctk.CTkToplevel):
         if problem:                      # nichts speichern, Fenster bleibt offen
             self._show_toast(f"⚠️  {problem}", error=True)
             return
+        if self._adv_was_opened and self._ai_field_values()[1] != self._ai_snapshot[1]:
+            # Eine neu getippte Server-Adresse prüfen wie bei „Verbinden und speichern“ –
+            # ein Tippfehler fiele sonst erst beim nächsten Diktat auf.
+            from services import llm_service
+            problem = llm_service.base_url_problem(self._custom_url_entry.get())
+            if problem:
+                self._show_toast(f"⚠️  {problem}", error=True)
+                return
 
         s.language = self._lang_var.get()
 
@@ -962,14 +1034,8 @@ class SettingsWindow(ctk.CTkToplevel):
         # Fensters eingelesenen Werte das, was die automatische Einrichtung inzwischen gesetzt hat.
         # Je Feld nur, wenn der Nutzer es seit der letzten Anzeige geändert hat.
         if self._adv_was_opened:
-            from services import llm_service
             shown_provider, shown_url, shown_model = self._ai_snapshot
-            provider = self._provider_var.get()
-            url = (
-                llm_service.normalize_base_url(self._custom_url_entry.get())
-                or llm_service.DEFAULT_CUSTOM_BASE_URL
-            )
-            model = self._custom_model_var.get().strip()
+            provider, url, model = self._ai_field_values()
             if provider != shown_provider:
                 s.llm_provider = provider
             if url != shown_url:
@@ -982,7 +1048,9 @@ class SettingsWindow(ctk.CTkToplevel):
         # gelesen. Der frühere os.execv-Neustart zerlegte zudem Pfade mit
         # Leerzeichen (C:\Program Files\...) und ließ Tray-Icon/Listener
         # verwaist zurück.
-        self._app.save_settings()
+        if not self._save_now():
+            return                       # Meldung steht schon da; nichts als gespeichert ausgeben
+        self._sync_ai_snapshot()
         self._show_toast("Gespeichert ✓")
         self.after(1200, self.destroy)
 

@@ -10,6 +10,7 @@ Notiz-Fenster: Entwurf sichern und Text exportieren.
 
 import datetime
 import os
+import time
 from xml.sax.saxutils import escape
 
 DRAFT_NAME = "notiz_entwurf.txt"
@@ -26,26 +27,67 @@ def draft_path() -> str:
     return os.path.join(_base_dir(), DRAFT_NAME)
 
 
+# True: Beim letzten load_draft() gab es einen Entwurf, er ließ sich aber nicht lesen
+# (z. B. kurz von einem anderen Programm gesperrt). Das Notiz-Fenster ist dann leer, obwohl
+# auf der Platte noch Text liegt – save_draft() darf ihn in diesem Zustand nicht löschen
+# und nicht überschreiben.
+_unreadable = False
+_LOAD_ATTEMPTS = 3
+_LOAD_RETRY_S = 0.15
+
+
 def load_draft() -> str:
     """Liest den Entwurf. Ein beschädigter Entwurf (halbes Zeichen am Ende) darf das
-    Notiz-Fenster nicht unbrauchbar machen – was lesbar ist, wird übernommen."""
-    try:
-        with open(draft_path(), "r", encoding="utf-8", errors="replace") as f:
-            return f.read()
-    except (OSError, ValueError):
-        return ""
+    Notiz-Fenster nicht unbrauchbar machen – was lesbar ist, wird übernommen.
+
+    Lässt sich die Datei gar nicht lesen, kommt "" zurück wie bei "kein Entwurf" – das
+    Modul merkt sich aber den Unterschied (siehe draft_unreadable und save_draft).
+    """
+    global _unreadable
+    path = draft_path()
+    for attempt in range(_LOAD_ATTEMPTS):
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as f:
+                text = f.read()
+            _unreadable = False
+            return text
+        except FileNotFoundError:
+            _unreadable = False
+            return ""
+        except (OSError, ValueError):
+            if attempt + 1 < _LOAD_ATTEMPTS:
+                time.sleep(_LOAD_RETRY_S)
+    _unreadable = True
+    return ""
+
+
+def draft_unreadable() -> bool:
+    """True, wenn der Entwurf beim letzten Laden vorhanden, aber nicht lesbar war."""
+    return _unreadable
 
 
 def save_draft(text: str) -> None:
     """Sichert den Entwurf; ein leerer Text löscht ihn. Erst vollständig in eine
-    Nebendatei, dann ersetzen – scheitert das Schreiben, bleibt der alte Entwurf."""
+    Nebendatei, dann ersetzen – scheitert das Schreiben, bleibt der alte Entwurf.
+
+    War der Entwurf beim Laden nicht lesbar, hat der Nutzer ihn nie gesehen: Ein leerer Text
+    löscht dann nichts, und neuer Text ersetzt ihn nicht – der alte Entwurf wird vorher als
+    notiz_entwurf_alt_<Zeit>.txt daneben gelegt.
+    """
+    global _unreadable
     path = draft_path()
     try:
         if text.strip():
+            if _unreadable and os.path.exists(path):
+                stamp = datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+                os.replace(path, os.path.join(os.path.dirname(path), f"notiz_entwurf_alt_{stamp}.txt"))
             tmp = path + ".tmp"
             with open(tmp, "w", encoding="utf-8", errors="replace") as f:
                 f.write(text)
             os.replace(tmp, path)
+            _unreadable = False
+        elif _unreadable:
+            return
         elif os.path.exists(path):
             os.remove(path)
     except (OSError, ValueError):

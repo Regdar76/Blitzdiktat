@@ -24,6 +24,7 @@ import os
 import shutil
 import socket
 import subprocess
+import tempfile
 import threading
 import time
 from dataclasses import dataclass
@@ -34,6 +35,10 @@ LM_STUDIO_PORT = 1234        # nur auf diesem Port wird LM Studio selbst gestart
 _RETRY_PAUSE = 60.0         # nach einem Fehlversuch nicht sofort wieder starten
 _AFTER_LAUNCH_FIRST = 8.0    # Sekunden nach dem Öffnen von LM Studio bis zum ersten Server-Start
 _AFTER_LAUNCH_SECOND = 40.0
+_START_TIMEOUT = 45.0        # so lange darf ein "lms server start" höchstens brauchen
+# So lange wartet Stufe 2 nach dem Öffnen von LM Studio mindestens – auch wenn Stufe 1 das
+# Zeitbudget schon verbraucht hat. Reicht für beide Startversuche (nach 8 und 40 Sekunden).
+_STAGE2_MIN_WAIT = 60.0
 CONTEXT_LENGTH = 8192       # Mindestlänge, damit lange Protokolle nicht abgeschnitten werden
 _lock = threading.Lock()
 _last_failure = 0.0
@@ -120,8 +125,9 @@ def find_lms() -> str | None:
 
 
 # Ordner und Programmdatei, unter denen LM Studio installiert sein kann. "Bionic" ist eine
-# Ausgabe desselben Herstellers mit eigenem Namen – wer sie hat, hat LM Studio. (Das Setup
-# kennt dieselbe Liste: LMStudioInstalled in installer_lokale_ki.iss.)
+# Ausgabe desselben Herstellers mit eigenem Namen – wer sie hat, hat LM Studio. Das Setup
+# kennt dieselbe Liste (LMStudioIn und LMStudioInstalled in installer_lokale_ki.iss); ein
+# Test vergleicht beide. Wer hier etwas ändert, ändert es auch dort.
 _APP_LOCATIONS = (
     ("LM Studio", "LM Studio.exe"),
     ("LM-Studio", "LM Studio.exe"),
@@ -211,6 +217,9 @@ def _start_in_stages(base_url: str, wait: float) -> str | None:
     # zweiter Versuch, falls LM Studio länger zum Hochfahren brauchte.
     retry_after = [_AFTER_LAUNCH_FIRST, _AFTER_LAUNCH_SECOND]
     started_at = time.monotonic()
+    # Eigene Mindestwartezeit: Hat Stufe 1 das Budget aufgebraucht ("lms" hing), gäbe
+    # es sonst sofort die Fehlermeldung, obwohl LM Studio gerade erst geöffnet wurde.
+    deadline = max(deadline, started_at + _STAGE2_MIN_WAIT)
     while time.monotonic() < deadline:
         if is_reachable(base_url):
             return None
@@ -221,13 +230,15 @@ def _start_in_stages(base_url: str, wait: float) -> str | None:
                 _start(lms, port)
             continue
         time.sleep(1.0)
+    if is_reachable(base_url):              # der letzte Startversuch lief über die Frist hinaus
+        return None
     return (f"LM Studio wurde geöffnet, der Server antwortet aber nicht auf Port {port}. "
             f"In LM Studio unter „Developer“ den Server einschalten.")
 
 
 def _start(lms: str, port: int) -> bool:
     """``lms server start``. True nur, wenn das Programm ohne Fehler endete."""
-    code, _ = run_lms(lms, "server", "start", "--port", str(port), timeout=120)
+    code, _ = run_lms(lms, "server", "start", "--port", str(port), timeout=_START_TIMEOUT)
     return code == 0
 
 
@@ -260,17 +271,41 @@ def _wait_until_reachable(base_url: str, wait: float) -> bool:
     return False
 
 
+def run_program(args: list[str], timeout: float) -> tuple[int, str, str]:
+    """Führt ein Programm ohne Fenster aus und wartet höchstens ``timeout`` Sekunden.
+
+    Rückgabe: (Exit-Code, Ausgabe, Fehlerausgabe); Code -1 bei Start- oder Zeitfehler.
+
+    Die Ausgabe läuft in Dateien statt in Pipes. Mit Pipes wartet Python unter Windows,
+    bis auch der letzte Enkelprozess sie geschlossen hat – "lms" weckt LM Studio, und erbt
+    das die Pipe, käme der Aufruf trotz Zeitlimit nie zurück und Blitzdiktat bliebe gesperrt.
+    """
+    try:
+        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+            process = subprocess.Popen(
+                args, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            try:
+                code = process.wait(timeout)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                try:
+                    process.wait(5)
+                except subprocess.SubprocessError:
+                    pass
+                return -1, "", ""
+            out.seek(0)
+            err.seek(0)
+            return code, out.read().decode("utf-8", "replace"), err.read().decode("utf-8", "replace")
+    except (OSError, subprocess.SubprocessError):
+        return -1, "", ""
+
+
 def run_lms(lms: str, *args: str, timeout: float = 120) -> tuple[int, str]:
     """Führt "lms" still aus. Rückgabe: (Exit-Code, Ausgabe); -1 bei Start-/Zeitfehler."""
-    try:
-        done = subprocess.run(
-            [lms, *args], stdin=subprocess.DEVNULL, capture_output=True,
-            timeout=timeout, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        out = (done.stdout or b"").decode("utf-8", "replace") + (done.stderr or b"").decode("utf-8", "replace")
-        return done.returncode, out
-    except (OSError, subprocess.SubprocessError):
-        return -1, ""
+    code, out, err = run_program([lms, *args], timeout)
+    return code, out + err
 
 
 # ── Modell laden ────────────────────────────────────────────────────────────

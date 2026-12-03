@@ -1,12 +1,19 @@
 # Copyright (c) 2026 Thorben Meier. MIT License.
 """
 Blitzdiktat Notiz – kleines Fenster zum Diktieren, Einfügen, Überarbeiten und Kopieren.
+Zugleich E-Mail-Lektor: E-Mail einfügen, korrigieren oder im Ton anpassen, prüfen, kopieren.
 
 * Diktierter Text erscheint hier statt im Zielfenster; weiter diktieren hängt an.
-* Beliebiger Text lässt sich einfügen (Strg+V oder "Einfügen") und dann mit
-  "Verbessern", "Beruhigen" oder "Emojis" überarbeiten. Ist etwas markiert,
-  wirkt der Knopf nur auf die Markierung, sonst auf den ganzen Text.
-* "Zurück" nimmt die letzte Änderung zurück.
+* Beliebiger Text lässt sich einfügen (Strg+V oder "Einfügen") und dann überarbeiten.
+  Ist etwas markiert, wirkt der Knopf nur auf die Markierung, sonst auf den ganzen Text.
+* "Korrigieren" berichtigt nur Rechtschreibung, Grammatik und Zeichensetzung.
+  "Verbessern" überarbeitet auch die Formulierung – im gewählten Ton.
+  Der zitierte Verlauf einer E-Mail bleibt dabei unberührt.
+* Nach "Korrigieren" und "Verbessern" sind die geänderten Stellen markiert;
+  "Änderungen" listet sie als vorher → nachher.
+* "E-Mail" macht aus Stichworten eine fertige E-Mail. Wurde vorher eine erhaltene
+  E-Mail gemerkt, wird es die Antwort darauf.
+* "Zurück" (↶) nimmt die letzte Änderung zurück.
 * "Kopieren" legt den Text in die Zwischenablage, "Exportieren" speichert ihn
   als Textdatei oder PDF. Der Entwurf bleibt bis zum nächsten Öffnen erhalten.
 """
@@ -19,10 +26,10 @@ import customtkinter as ctk
 
 from app_state import AppState
 from features.workflows.base_workflow import WorkflowPhase, WorkflowType
-from services import llm_service, note_service, paste_service
+from services import lektor, llm_service, note_service, paste_service
 from services.error_handler import friendly_message
 
-_W, _H = 480, 470
+_W, _H = 500, 560
 _SAVE_DELAY_MS = 700
 _HISTORY_MAX = 20
 _GRAY = ("#6B7280", "#9CA3AF")
@@ -32,10 +39,31 @@ _AMBER = "#F59E0B"
 
 # Überarbeitungen: Knopf → (Beschriftung, Statustext)
 TRANSFORMS = {
+    "proofread": ("✔  Korrigieren", "Wird korrigiert …"),
     "improve": ("✨  Verbessern", "Wird verbessert …"),
+    "email": ("✉  E-Mail", "E-Mail wird geschrieben …"),
     "calm": ("🔥  Beruhigen", "Wird beruhigt …"),
     "emoji": ("😊  Emojis", "Emojis werden ergänzt …"),
 }
+_COLORS = {
+    "proofread": "#16A34A", "improve": "#8B5CF6", "email": "#2563EB",
+    "calm": "#F97316", "emoji": "#06B6D4",
+}
+# Ton für "Verbessern" und "E-Mail": Anzeige → Schlüssel ("" = wie in den Einstellungen)
+TONES = {
+    "Ton: wie eingestellt": "",
+    "Ton: förmlich": "formal",
+    "Ton: freundlich": "friendly",
+    "Ton: kurz": "short",
+}
+# Nach diesen Überarbeitungen werden die geänderten Stellen markiert.
+_SHOW_CHANGES = ("proofread", "improve")
+_MARK_TAG = "geaendert"
+_MARK_COLORS = ("#FDE68A", "#6B5310")          # hell, dunkel
+# Ab diesem Anteil geänderter Wörter ist es keine Überarbeitung mehr, sondern ein neuer Text.
+_REWRITE_SHARE = 0.6
+# Eine Korrektur ändert einzelne Stellen – mehr als das ist verdächtig.
+_PROOFREAD_WARN_SHARE = 0.4
 
 
 class NotizWindow(ctk.CTkToplevel):
@@ -47,10 +75,13 @@ class NotizWindow(ctk.CTkToplevel):
         self._status_job = None
         self._busy = False
         self._placed = False
+        self._reference = ""                 # erhaltene E-Mail, auf die geantwortet wird (nur im Speicher)
+        self._changes: list[lektor.Change] = []
+        self._changes_window = None
 
-        self.title("Blitzdiktat – Notiz")
+        self.title("Blitzdiktat – Notiz und E-Mail-Lektor")
         self.geometry(f"{_W}x{_H}")
-        self.minsize(380, 360)
+        self.minsize(420, 440)
         self.attributes("-topmost", True)
         self.protocol("WM_DELETE_WINDOW", self.hide)
         self.update_idletasks()
@@ -64,12 +95,25 @@ class NotizWindow(ctk.CTkToplevel):
     def _build(self) -> None:
         head = ctk.CTkFrame(self, fg_color="transparent")
         head.pack(fill="x", padx=12, pady=(10, 4))
-        ctk.CTkLabel(head, text="📝  Notiz", font=ctk.CTkFont(size=14, weight="bold")).pack(side="left")
+        ctk.CTkLabel(
+            head, text="📝  Notiz  ·  ✉  E-Mail-Lektor", font=ctk.CTkFont(size=14, weight="bold"),
+        ).pack(side="left")
         self._pin_var = ctk.BooleanVar(value=True)
         ctk.CTkSwitch(
             head, text="Im Vordergrund", variable=self._pin_var, width=40,
             font=ctk.CTkFont(size=11), command=self._toggle_pin,
         ).pack(side="right")
+
+        # Zeile "Antwort auf …" – nur sichtbar, solange eine erhaltene E-Mail gemerkt ist.
+        self._ref_bar = ctk.CTkFrame(self, fg_color=("#DBEAFE", "#1E3A5F"), corner_radius=6)
+        self._ref_label = ctk.CTkLabel(
+            self._ref_bar, text="", font=ctk.CTkFont(size=11), anchor="w", justify="left",
+        )
+        self._ref_label.pack(side="left", fill="x", expand=True, padx=(8, 4), pady=2)
+        ctk.CTkButton(
+            self._ref_bar, text="✕", width=24, height=20, command=self._drop_reference,
+            fg_color="transparent", text_color=("#1E3A8A", "#BFDBFE"), hover_color=("#BFDBFE", "#1E40AF"),
+        ).pack(side="right", padx=(0, 4))
 
         self._text = ctk.CTkTextbox(self, wrap="word", font=ctk.CTkFont(size=13), undo=True)
         self._text.pack(fill="both", expand=True, padx=12, pady=(0, 6))
@@ -91,18 +135,37 @@ class NotizWindow(ctk.CTkToplevel):
         )
         self._paste_btn.pack(side="left", expand=True, fill="x")
 
-        row2 = ctk.CTkFrame(self, fg_color="transparent")
-        row2.pack(fill="x", padx=12, pady=(4, 0))
         self._transform_btns: dict[str, ctk.CTkButton] = {}
-        colors = {"improve": "#8B5CF6", "calm": "#F97316", "emoji": "#06B6D4"}
-        for key, (label, _) in TRANSFORMS.items():
+
+        def transform_button(parent, key: str, command=None) -> None:
             btn = ctk.CTkButton(
-                row2, text=label, fg_color=colors[key], command=lambda k=key: self._transform(k),
+                parent, text=TRANSFORMS[key][0], fg_color=_COLORS[key],
+                command=command or (lambda k=key: self._transform(k)),
             )
             btn.pack(side="left", expand=True, fill="x", padx=(0, 4))
             self._transform_btns[key] = btn
+
+        # Lektorat: korrigieren, verbessern, Ton
+        row2 = ctk.CTkFrame(self, fg_color="transparent")
+        row2.pack(fill="x", padx=12, pady=(4, 0))
+        transform_button(row2, "proofread")
+        transform_button(row2, "improve")
+        self._tone_var = ctk.StringVar(value=next(iter(TONES)))
+        self._tone_menu = ctk.CTkOptionMenu(
+            row2, variable=self._tone_var, values=list(TONES), width=160,
+            fg_color=("#6B7280", "#4B5563"), button_color=("#4B5563", "#374151"),
+            button_hover_color=("#374151", "#1F2937"),
+        )
+        self._tone_menu.pack(side="left")
+
+        # Schreiben und Umformen
+        row_write = ctk.CTkFrame(self, fg_color="transparent")
+        row_write.pack(fill="x", padx=12, pady=(4, 0))
+        transform_button(row_write, "email", command=self._show_email_menu)
+        transform_button(row_write, "calm")
+        transform_button(row_write, "emoji")
         self._undo_btn = ctk.CTkButton(
-            row2, text="↶", width=40, command=self._undo,
+            row_write, text="↶", width=40, command=self._undo,
             fg_color=("#6B7280", "#4B5563"), hover_color=("#4B5563", "#374151"),
         )
         self._undo_btn.pack(side="left")
@@ -110,11 +173,17 @@ class NotizWindow(ctk.CTkToplevel):
         row3 = ctk.CTkFrame(self, fg_color="transparent")
         row3.pack(fill="x", padx=12, pady=(4, 12))
         self._new_btn = ctk.CTkButton(
-            row3, text="🗑  Neu", width=80, command=self._new_note,
+            row3, text="🗑  Neu", width=70, command=self._new_note,
             fg_color="transparent", border_width=1,
             border_color=("#D1D5DB", "#4B5563"), text_color=("#374151", "#D1D5DB"),
         )
         self._new_btn.pack(side="left", padx=(0, 4))
+        self._changes_btn = ctk.CTkButton(
+            row3, text="🔍  Änderungen", width=120, command=self._show_changes,
+            fg_color="transparent", border_width=1,
+            border_color=("#D1D5DB", "#4B5563"), text_color=("#374151", "#D1D5DB"),
+        )
+        self._changes_btn.pack(side="left", padx=(0, 4))
         self._export_btn = ctk.CTkButton(
             row3, text="💾  Exportieren", command=self._show_export_menu,
             fg_color="transparent", border_width=1,
@@ -129,6 +198,14 @@ class NotizWindow(ctk.CTkToplevel):
         self._export_menu = tk.Menu(self, tearoff=0)
         self._export_menu.add_command(label="Als Textdatei (.txt) …", command=lambda: self._export("txt"))
         self._export_menu.add_command(label="Als PDF (.pdf) …", command=lambda: self._export("pdf"))
+
+        self._email_menu = tk.Menu(self, tearoff=0)
+        self._email_menu.add_command(label="E-Mail aus diesem Text schreiben", command=lambda: self._transform("email"))
+        self._email_menu.add_separator()
+        self._email_menu.add_command(
+            label="Diesen Text als erhaltene E-Mail merken (für eine Antwort)", command=self._keep_reference,
+        )
+        self._email_menu.add_command(label="Gemerkte E-Mail verwerfen", command=self._drop_reference)
 
     # --------------------------------------------------------------- Anzeige
 
@@ -187,6 +264,7 @@ class NotizWindow(ctk.CTkToplevel):
     def set_text(self, text: str, remember: bool = True) -> None:
         if remember and text != self.get_text():
             self._remember()
+        self._clear_changes()
         self._text.delete("1.0", "end")
         self._text.insert("1.0", text)
         self._text.edit_modified(False)
@@ -226,6 +304,7 @@ class NotizWindow(ctk.CTkToplevel):
             return
         self._remember()
         self.set_text("", remember=False)
+        self._set_reference("")
         self._say("Neue Notiz. Mit ↶ lässt sich die alte zurückholen.", _GRAY, 5000)
 
     # ------------------------------------------------------------ Entwurf
@@ -286,7 +365,7 @@ class NotizWindow(ctk.CTkToplevel):
             self._text.insert("insert", text)
         self._schedule_save()
         self.refresh()
-        self._say("📥  Text eingefügt. Jetzt verbessern, beruhigen oder kopieren.", _GREEN, 5000)
+        self._say("📥  Text eingefügt. Jetzt korrigieren, verbessern oder kopieren.", _GREEN, 5000)
 
     def _copy(self) -> None:
         sel = self._selection()
@@ -330,6 +409,9 @@ class NotizWindow(ctk.CTkToplevel):
 
     # ------------------------------------------------------- Überarbeiten
 
+    def _tone(self) -> str:
+        return TONES.get(self._tone_var.get(), "")
+
     def _transform(self, kind: str) -> None:
         if self._busy:
             return
@@ -340,7 +422,10 @@ class NotizWindow(ctk.CTkToplevel):
         sel = self._selection()
         source = self._text.get(*sel) if sel else self.get_text()
         if not source.strip():
-            self._say("Erst Text diktieren oder einfügen.", _AMBER, 4000)
+            if kind == "email" and self._reference:
+                self._say("Erst Stichworte für die Antwort diktieren oder tippen.", _AMBER, 5000)
+            else:
+                self._say("Erst Text diktieren oder einfügen.", _AMBER, 4000)
             return
         before = self.get_text()         # Stand, auf den sich das Ergebnis bezieht
 
@@ -368,31 +453,48 @@ class NotizWindow(ctk.CTkToplevel):
             if "error" in result:
                 self._say("⚠️  " + friendly_message(result["error"]).split("\n")[0][:140], _RED)
                 return
-            self._apply_result(result["text"], sel, before)
+            self._apply_result(result["text"], sel, before, kind=kind, source=source)
 
         threading.Thread(target=work, daemon=True).start()
         self.after(150, poll)
 
     def _coroutine_for(self, kind: str, text: str):
         s = self._app.settings
+        if kind == "proofread":
+            return lambda: llm_service.proofread(text)
         if kind == "improve":
-            return lambda: llm_service.improve(text, s.text_improvement)
+            tone = self._tone()
+            return lambda: llm_service.lektorat(text, s.text_improvement, tone)
+        if kind == "email":
+            tone, reference = self._tone(), self._reference
+            terms = list(getattr(s.text_improvement, "custom_terms", None) or [])
+            return lambda: llm_service.write_email(text, reference, tone, terms)
         if kind == "calm":
             return lambda: llm_service.dampf_ablassen(text, getattr(s.dampf_ablassen, "system_prompt", "") or "")
         return lambda: llm_service.add_emojis(text, getattr(s.emoji_text, "emoji_density", "mittel"))
 
-    def _apply_result(self, text: str, sel: tuple[str, str] | None, before: str | None = None) -> None:
+    def _apply_result(
+        self, text: str, sel: tuple[str, str] | None, before: str | None = None,
+        kind: str = "", source: str | None = None,
+    ) -> None:
         """Setzt das Ergebnis ein. Kam während der Überarbeitung Text dazu (diktiert oder
         getippt), bleibt er erhalten: Angehängtes steht danach hinter dem Ergebnis; wurde
-        der Text an anderer Stelle geändert, wird nichts ersetzt."""
+        der Text an anderer Stelle geändert, wird nichts ersetzt – das Ergebnis liegt dann
+        in der Zwischenablage, damit die Wartezeit nicht umsonst war."""
         now = self.get_text()
         added = ""
         if before is not None and now != before:
             if not now.startswith(before):
-                self._say("⚠️  Der Text wurde inzwischen geändert – das Ergebnis wurde nicht übernommen.", _AMBER)
+                paste_service.copy_to_clipboard(text)
+                self._say(
+                    "⚠️  Der Text wurde inzwischen geändert – das Ergebnis wurde nicht eingesetzt. "
+                    "Es liegt in der Zwischenablage (Strg+V).", _AMBER,
+                )
                 return
             added = now[len(before):]
         self._remember()
+        self._clear_changes()
+        base = sel[0] if sel else "1.0"
         if sel:
             self._text.delete(*sel)
             self._text.insert(sel[0], text)
@@ -401,12 +503,142 @@ class NotizWindow(ctk.CTkToplevel):
             self._text.insert("1.0", text + added)
         self._schedule_save()
         self.refresh()
-        self._say("✅  Fertig. Mit ↶ lässt sich die Änderung zurücknehmen.", _GREEN, 6000)
+        if kind in _SHOW_CHANGES and source is not None:
+            self._report_changes(kind, source, text, base)
+        elif kind == "email":
+            self._say(
+                "✅  E-Mail geschrieben – bitte lesen, bevor sie rausgeht. ↶ holt die Stichworte zurück.",
+                _GREEN, 9000,
+            )
+        else:
+            self._say("✅  Fertig. Mit ↶ lässt sich die Änderung zurücknehmen.", _GREEN, 6000)
+
+    # ---------------------------------------------------------- Änderungen
+
+    def _report_changes(self, kind: str, source: str, result: str, base: str) -> None:
+        """Markiert, was sich geändert hat, und sagt es in der Statuszeile."""
+        found = lektor.changes(source, result)
+        if not found:
+            self._say("✅  Nichts zu ändern gefunden.", _GREEN, 6000)
+            return
+        share = lektor.changed_share(source, result)
+        if kind == "proofread" and share > _PROOFREAD_WARN_SHARE:
+            # Das Modell hat umformuliert oder den Text beantwortet statt korrigiert.
+            self._say(
+                "⚠️  Das Ergebnis weicht stark vom Text ab – das ist mehr als eine Korrektur. "
+                "Bitte prüfen; ↶ nimmt es zurück.", _AMBER,
+            )
+            return
+        if share > _REWRITE_SHARE:
+            self._say("✅  Weitgehend neu formuliert. Mit ↶ lässt sich das zurücknehmen.", _GREEN, 8000)
+            return
+        self._changes = found
+        dark = ctk.get_appearance_mode().lower() == "dark"
+        self._text.tag_config(_MARK_TAG, background=_MARK_COLORS[1 if dark else 0])
+        for change in found:
+            if change.end > change.start:
+                self._text.tag_add(_MARK_TAG, f"{base}+{change.start}c", f"{base}+{change.end}c")
+        count = len(found)
+        self._say(
+            f"✅  {count} {'Stelle' if count == 1 else 'Stellen'} geändert und markiert. "
+            "„Änderungen“ zeigt vorher → nachher, ↶ nimmt alles zurück.", _GREEN,
+        )
+
+    def _clear_changes(self) -> None:
+        self._changes = []
+        try:
+            self._text.tag_remove(_MARK_TAG, "1.0", "end")
+        except tk.TclError:
+            pass
+        self._close_changes_window()
+
+    def _close_changes_window(self) -> None:
+        window, self._changes_window = self._changes_window, None
+        if window is not None:
+            try:
+                window.destroy()
+            except tk.TclError:
+                pass
+
+    def _show_changes(self) -> None:
+        if not self._changes:
+            self._say("Keine Änderungen zum Anzeigen – erst „Korrigieren“ oder „Verbessern“.", _GRAY, 5000)
+            return
+        self._close_changes_window()
+        window = ctk.CTkToplevel(self)
+        self._changes_window = window
+        window.title("Änderungen")
+        window.geometry(f"420x320+{self.winfo_rootx() + 30}+{self.winfo_rooty() + 60}")
+        window.attributes("-topmost", bool(self._pin_var.get()))
+        window.protocol("WM_DELETE_WINDOW", self._close_changes_window)
+        window.update_idletasks()
+        paste_service.register_own_window(window.winfo_id())
+        count = len(self._changes)
+        ctk.CTkLabel(
+            window, text=f"{count} geänderte {'Stelle' if count == 1 else 'Stellen'} (vorher → nachher)",
+            font=ctk.CTkFont(size=12, weight="bold"), anchor="w",
+        ).pack(fill="x", padx=12, pady=(10, 4))
+        box = ctk.CTkTextbox(window, wrap="word", font=ctk.CTkFont(size=12))
+        box.pack(fill="both", expand=True, padx=12, pady=(0, 6))
+        box.insert("1.0", "\n".join(f"{i}.  {lektor.describe(c)}" for i, c in enumerate(self._changes, 1)))
+        box.configure(state="disabled")
+        row = ctk.CTkFrame(window, fg_color="transparent")
+        row.pack(fill="x", padx=12, pady=(0, 10))
+        ctk.CTkButton(
+            row, text="Markierungen entfernen", command=self._clear_changes,
+            fg_color=("#6B7280", "#4B5563"), hover_color=("#4B5563", "#374151"),
+        ).pack(side="left", expand=True, fill="x", padx=(0, 4))
+        ctk.CTkButton(row, text="Schließen", command=self._close_changes_window).pack(
+            side="left", expand=True, fill="x")
+
+    # -------------------------------------------------------------- E-Mail
+
+    def _show_email_menu(self) -> None:
+        self._email_menu.entryconfigure(
+            0, label="Antwort aus diesen Stichworten schreiben" if self._reference
+            else "E-Mail aus diesem Text schreiben",
+        )
+        self._email_menu.entryconfigure(3, state="normal" if self._reference else "disabled")
+        button = self._transform_btns["email"]
+        self._email_menu.tk_popup(button.winfo_rootx(), button.winfo_rooty() + button.winfo_height())
+
+    def _keep_reference(self) -> None:
+        """Merkt den Text (oder die Markierung) als erhaltene E-Mail und macht das Feld frei
+        für die Stichworte der Antwort."""
+        sel = self._selection()
+        text = self._text.get(*sel) if sel else self.get_text()
+        if not text.strip():
+            self._say("Erst die erhaltene E-Mail einfügen, dann merken.", _AMBER, 5000)
+            return
+        self._remember()
+        self.set_text("", remember=False)
+        self._set_reference(text.strip())
+        self._say(
+            "📎  E-Mail gemerkt. Jetzt Stichworte für die Antwort diktieren oder tippen, dann „E-Mail“.",
+            _GREEN,
+        )
+
+    def _drop_reference(self) -> None:
+        if self._reference:
+            self._set_reference("")
+            self._say("Gemerkte E-Mail verworfen.", _GRAY, 4000)
+
+    def _set_reference(self, text: str) -> None:
+        self._reference = text
+        if text:
+            first = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")
+            self._ref_label.configure(text=f"📎  Antwort auf:  {first[:52]}{'…' if len(first) > 52 else ''}")
+            self._ref_bar.pack(fill="x", padx=12, pady=(0, 4), before=self._text)
+        else:
+            self._ref_bar.pack_forget()
 
     def _set_busy(self, busy: bool, text: str = "") -> None:
         self._busy = busy
         state = "disabled" if busy else "normal"
-        for btn in (*self._transform_btns.values(), self._paste_btn, self._new_btn, self._undo_btn):
+        for btn in (
+            *self._transform_btns.values(), self._paste_btn, self._new_btn, self._undo_btn,
+            self._changes_btn, self._tone_menu,
+        ):
             btn.configure(state=state)
         if busy:
             self._say("⏳  " + text, _AMBER)

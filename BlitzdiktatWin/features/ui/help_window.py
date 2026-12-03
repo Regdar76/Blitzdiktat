@@ -95,10 +95,12 @@ class HelpWindow(ctk.CTkToplevel):
 
         # Dampf ablassen
         self._h3(scroll, "💢  Blitzdiktat $%&!  —  Dampf ablassen")
-        self._hotkey_row(scroll, hk_d, "Transkription + pointierte Umformulierung durch GPT")
+        self._hotkey_row(scroll, hk_d, "Transkription + ruhige, sachliche Nachricht")
         self._text(scroll,
-            "Für frustrierte Momente: Der gesprochene Text wird von GPT scharf, direkt "
-            "und ohne Beschönigung umformuliert. Eigener System-Prompt konfigurierbar.")
+            "Für frustrierte Momente: Aus dem verärgert Gesprochenen wird eine ruhige, "
+            "bestimmte Nachricht, mit der sich das Anliegen eher erreichen lässt. Fakten, "
+            "Forderungen und Fristen bleiben, Beleidigungen und Spott entfallen. "
+            "Eigener System-Prompt konfigurierbar.")
 
         # Emoji
         self._h3(scroll, "😊  Blitzdiktat :)  —  Mit Emojis")
@@ -113,7 +115,6 @@ class HelpWindow(ctk.CTkToplevel):
         # Protokoll
         self._h3(scroll, "📋  Blitzdiktat Protokoll  —  Meeting-Protokoll")
         self._hotkey_row(scroll, hk_p, "Aufnahme → Transkription → strukturiertes Protokoll")
-        self._hotkey_row(scroll, hk_n, "Notiz: diktieren oder Text einfügen, überarbeiten und kopieren")
         self._text(scroll,
             "Nimmt eine Besprechung auf — oder importiert eine externe Audio- bzw. Textdatei — "
             "und erstellt daraus ein strukturiertes Markdown-Protokoll: einleitende Zusammenfassung "
@@ -135,6 +136,35 @@ class HelpWindow(ctk.CTkToplevel):
             "Den System-Prompt für Protokolle kann in den Einstellungen angepasst werden, "
             "um das Ausgabeformat an eigene Anforderungen anzupassen — z. B. für "
             "Bau- oder Projektbesprechungen.")
+
+        # Notiz und E-Mail-Lektor
+        self._h3(scroll, "📝  Blitzdiktat Notiz  —  Notizfenster und E-Mail-Lektor")
+        self._hotkey_row(scroll, hk_n, "Diktat landet im Notizfenster statt im Zielfenster")
+        self._text(scroll,
+            "Ein kleines Fenster zum Diktieren, Einfügen, Überarbeiten und Kopieren. "
+            "Als E-Mail-Lektor: E-Mail im Mail-Programm kopieren, hier einfügen, "
+            "überarbeiten, prüfen und mit „Kopieren“ zurück ins Mail-Programm. "
+            "Ist etwas markiert, wirken die Knöpfe nur auf die Markierung.")
+        self._bullet(scroll,
+            "Korrigieren: berichtigt nur Rechtschreibung, Grammatik und Zeichensetzung — "
+            "Wortlaut, Ton, Anrede und Absätze bleiben")
+        self._bullet(scroll,
+            "Verbessern: überarbeitet auch Formulierung und Lesefluss; der Ton ist "
+            "wählbar (wie eingestellt, förmlich, freundlich, kurz)")
+        self._bullet(scroll,
+            "Änderungen: Nach Korrigieren und Verbessern sind die geänderten Stellen "
+            "markiert; der Knopf listet sie als vorher → nachher")
+        self._bullet(scroll,
+            "E-Mail: macht aus Stichworten oder einem Diktat eine fertige E-Mail mit "
+            "Anrede und Gruß. Für eine Antwort erst die erhaltene E-Mail einfügen und über "
+            "„E-Mail → merken“ ablegen, dann die Stichworte diktieren oder tippen")
+        self._bullet(scroll, "Beruhigen und Emojis wie bei den gleichnamigen Funktionen")
+        self._bullet(scroll, "↶ nimmt die letzte Änderung zurück; Export als Textdatei oder PDF")
+        self._tip(scroll,
+            "Der zitierte Verlauf unter einer E-Mail („Von: … Gesendet: …“) wird nicht "
+            "verändert und nicht an die KI geschickt. Eine gemerkte E-Mail bleibt nur bis "
+            "zur nächsten neuen Notiz im Speicher und wird nicht gesichert. Ergebnis vor "
+            "dem Absenden immer lesen — besonders mit lokaler KI.")
 
         # ── Einstellungen ──────────────────────────────────────────────
         self._h2(scroll, "⚙️  Einstellungen im Detail")
@@ -181,10 +211,12 @@ class HelpWindow(ctk.CTkToplevel):
             "ohne API Key. Server-Adresse eintragen (Standard: http://localhost:1234/v1), "
             "\"Verbinden und speichern\" klicken und ein Modell wählen.")
         self._text(scroll,
-            "Das Setup kann die lokale KI gleich mit einrichten (Häkchen \"LM Studio und das "
-            "Sprachmodell Gemma 4 E2B herunterladen und einrichten\", etwa 4 GB Download). "
-            "Den Server von LM Studio startet Blitzdiktat dann bei Bedarf selbst – auch nach "
-            "einem Neustart des Rechners.")
+            "Bei einer Neuinstallation richtet das Setup die lokale KI gleich mit ein (LM Studio "
+            "und das Sprachmodell Gemma 4 E2B, etwa 4 GB Download), wenn genug Speicherplatz "
+            "und Arbeitsspeicher vorhanden sind. Gelingt das nicht, holt Blitzdiktat es beim "
+            "Start nach. Den Server von LM Studio startet Blitzdiktat bei Bedarf selbst – auch "
+            "nach einem Neustart des Rechners. Ein größeres Modell lädt Blitzdiktat nie von "
+            "sich aus; das geht auf Wunsch unter \"Erweitert\".")
         self._text(scroll,
             "Lokale Modelle sind langsamer und machen mehr Fehler als OpenAI: Auf dem "
             "Prozessor dauert ein Diktat etwa 10–25 Sekunden, ein Protokoll auch Minuten. "
@@ -210,26 +242,47 @@ class HelpWindow(ctk.CTkToplevel):
             "z. B. Projektnamen, seltene Eigennamen, Produktbezeichnungen. "
             "Verbessert die Erkennungsrate dieser Begriffe erheblich.")
 
-        self._h3(scroll, "Gelerntes Vokabular (automatisch)")
+        self._h3(scroll, "Vokabular")
         self._text(scroll,
-            "Nach jeder Transkription extrahiert GPT automatisch Eigennamen und Fachbegriffe "
-            "aus dem Text und speichert sie lokal. Bei zukünftigen Aufnahmen werden diese Begriffe "
-            "automatisch an Whisper übergeben — die App lernt selbstständig mit der Zeit.")
+            "Die Liste in den Einstellungen: ein Begriff pro Zeile, in der richtigen "
+            "Schreibweise. Sie wirkt doppelt — als Hinweis an die Spracherkennung und als "
+            "Korrektur nach dem Diktat: Steht \"Thorben\" in der Liste, wird ein erkanntes "
+            "\"Torben\" ersetzt.")
         self._bullet(scroll,
-            "Gespeichert in %APPDATA%\\Blitzdiktat\\vocabulary.json")
-        self._bullet(scroll, "Maximal 150 Begriffe (älteste fallen heraus)")
+            "Selbst Gelerntes: Nach einem Diktat merkt sich die App Eigennamen und "
+            "Fachbegriffe von selbst. Die sind zunächst nur Hinweis für die Spracherkennung. "
+            "Den Text korrigieren erst Begriffe, die mit \"Speichern\" bestätigt wurden — "
+            "die Liste vorher durchsehen und Falsches löschen")
         self._bullet(scroll,
-            "Über \"Vokabular löschen\" in den Einstellungen kann die Liste zurückgesetzt werden")
+            "Von selbst angeglichen werden nur sehr ähnliche Schreibweisen von Namen "
+            "(th/t, ph/f, y/i: Torben → Thorben, Stefan → Stephan). Für alles andere eine "
+            "eigene Zeile eintragen: falsch -> richtig, z. B. \"Carstens -> Karstens\", "
+            "\"Email -> E-Mail\" oder \"github -> GitHub\"")
         self._bullet(scroll,
-            "Funktioniert nur, wenn ein OpenAI API Key hinterlegt oder ein eigener "
-            "KI-Server eingerichtet ist")
+            "Auch die Begriffe aus dem Feld \"Eigennamen / Fachbegriffe\" korrigieren den Text")
+        self._bullet(scroll,
+            "E-Mail-Adressen, Links, Dateipfade und Stellen neben Ziffern bleiben unberührt")
+        self._bullet(scroll,
+            "Maximal 150 Begriffe; ist die Liste voll, fällt zuerst selbst Gelerntes heraus, "
+            "bestätigte Begriffe nie")
+        self._bullet(scroll,
+            "Über \"Alles löschen\" in den Einstellungen kann die Liste zurückgesetzt werden")
+        self._bullet(scroll,
+            "Das Dazulernen braucht einen OpenAI API Key oder einen eigenen KI-Server")
 
         self._h3(scroll, "Tastenkürzel")
         self._text(scroll,
             "Jede Funktion besitzt ein frei konfigurierbares Tastenkürzel. "
-            "Format: ctrl+shift+r, alt+r, ctrl+alt+t usw. "
-            "Nach dem Speichern startet die App automatisch neu, "
-            "damit die neuen Kürzel übernommen werden.")
+            "Format: Strg+Umschalt+R, Strg+Alt+T, Alt+R, Strg+Umschalt+1 usw. "
+            "(auch ctrl/shift/alt). Die neuen Kürzel gelten sofort nach dem Speichern.")
+        self._bullet(scroll,
+            "Ein Kürzel braucht Strg oder Alt und eine Taste (Buchstabe, Ziffer, Umlaut oder "
+            "Satzzeichen). Umschalt allein genügt nicht – sonst löste normales Tippen aus")
+        self._bullet(scroll, "F-Tasten und die Leertaste sind nicht möglich; AltGr zählt nicht als Alt")
+        self._bullet(scroll,
+            "Zwei Funktionen dürfen sich kein Kürzel teilen, und eines darf nicht im anderen "
+            "stecken (Strg+R und Strg+Umschalt+R)")
+        self._bullet(scroll, "Ein leeres Feld schaltet das Kürzel der Funktion ab")
 
         self._h3(scroll, "Blitzdiktat+ Einstellungen")
         self._bullet(scroll,

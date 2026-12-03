@@ -7,16 +7,14 @@ Der Grafikspeicher lässt sich unter Windows nicht zuverlässig über WMI lesen
 (Win32_VideoController meldet höchstens 4 GB), deshalb der Reihe nach:
   1. nvidia-smi (NVIDIA-Treiber),
   2. "lms runtime survey" (LM Studio, kennt auch AMD/Intel),
-  3. die Registry (HardwareInformation.qwMemorySize, 64 Bit).
+  3. die Registry (HardwareInformation.qwMemorySize, 64 Bit) – nur wenn LM Studio
+     nicht geantwortet hat.
 """
 
 import ctypes
 import os
 import re
-import subprocess
 from dataclasses import dataclass, field
-
-_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 @dataclass
@@ -102,16 +100,10 @@ def ram_gb() -> float:
 
 
 def _run(args: list[str], timeout: float = 20) -> str:
-    try:
-        done = subprocess.run(
-            args, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout,
-            creationflags=_NO_WINDOW,
-        )
-        if done.returncode == 0:
-            return done.stdout.decode("utf-8", "replace")
-    except (OSError, subprocess.SubprocessError):
-        pass
-    return ""
+    """Ausgabe des Programms; leer, wenn es fehlt, scheitert oder das Zeitlimit reißt."""
+    from . import local_server
+    code, out, _err = local_server.run_program(args, timeout)
+    return out if code == 0 else ""
 
 
 def _nvidia_smi() -> str | None:
@@ -128,12 +120,17 @@ def _gpus_from_nvidia_smi() -> list[Gpu]:
     return parse_nvidia_smi(_run([exe, "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"]))
 
 
-def _gpus_from_lms() -> list[Gpu]:
+def _gpus_from_lms() -> list[Gpu] | None:
+    """Grafikkarten laut LM Studio. None = "lms" fehlt oder hat nicht geantwortet;
+    eine leere Liste heißt: geantwortet, aber keine eigenständige Grafikkarte."""
     from . import local_server
     lms = local_server.find_lms()
     if not lms:
-        return []
-    return parse_lms_survey(_run([lms, "runtime", "survey"], timeout=60))
+        return None
+    output = _run([lms, "runtime", "survey"], timeout=60)
+    if not output.strip():
+        return None
+    return parse_lms_survey(output)
 
 
 def _gpus_from_registry() -> list[Gpu]:
@@ -165,5 +162,11 @@ def _gpus_from_registry() -> list[Gpu]:
 
 def detect() -> Hardware:
     """Misst den Rechner. Dauert wenige Sekunden."""
-    gpus = _gpus_from_nvidia_smi() or _gpus_from_lms() or _gpus_from_registry()
+    gpus = _gpus_from_nvidia_smi()
+    if not gpus:
+        # Hat LM Studio geantwortet, gilt seine Auskunft – auch "keine Grafikkarte". Die
+        # Registry kennt den Unterschied zwischen eingebauter Grafik und Grafikkarte nicht
+        # und brächte die eben aussortierte eingebaute Grafik wieder herein.
+        from_lms = _gpus_from_lms()
+        gpus = from_lms if from_lms is not None else _gpus_from_registry()
     return Hardware(ram_gb=ram_gb(), cpu_threads=os.cpu_count() or 0, gpus=gpus)

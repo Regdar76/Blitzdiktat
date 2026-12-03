@@ -54,10 +54,20 @@
 #endif
 ; Muss für den nicht erhöhten Benutzer lesbar sein ({tmp} ist es nicht).
 #define LMSetupDir   "{app}\Setup-Dateien"
-; Freier Platz, ab dem die lokale KI mit eingerichtet wird. Der Höchststand liegt bei
-; rund 10 GB: Downloads im Temp-Ordner (4,1), deren Kopien (4,1) und Blitzdiktat selbst
-; (1,8) liegen kurz nebeneinander, danach kommt LM Studio (2,2) hinzu.
+; Freier Platz, ab dem die lokale KI mit eingerichtet wird – je nachdem, was noch fehlt
+; (Höchststand plus 3 GB Reserve; fehlt nichts, gibt es keine Schwelle):
+;   beides           Downloads im Temp-Ordner (4,1), deren Kopien (4,1) und Blitzdiktat
+;                    selbst (1,8) liegen kurz nebeneinander: rund 10 GB.
+;   nur das Modell   Download (3,4), Kopie (3,4), Blitzdiktat (1,8): rund 8,7 GB.
+;   nur LM Studio    Download (0,65), Kopie (0,65), LM Studio (2,2), Blitzdiktat (1,8): rund 5,3 GB.
 #define LocalAiMinFreeGB "13"
+#define LocalAiMinFreeGemmaGB "12"
+#define LocalAiMinFreeLMStudioGB "9"
+; Arbeitsspeicher in MB, ab dem das Setup das Sprachmodell lädt: 9,7 GB – so viel verlangt
+; auch die App für Gemma 4 E2B ohne Grafikkarte (model_catalog.py: ram_gb + RAM_RESERVE_GB;
+; ein Test vergleicht beide Werte). Darunter lüde das Setup 3,4 GB für ein Modell, das die
+; App selbst nie laden würde. Ist das Modell schon da, gilt die Schwelle nicht.
+#define LocalAiMinRamMB "9933"
 
 [Tasks]
 Name: "localai"; \
@@ -75,6 +85,20 @@ Source: "{tmp}\{#GemmaFile}"; DestDir: "{#ModelDir}"; ExternalSize: {#GemmaBytes
     Flags: external skipifsourcedoesntexist ignoreversion uninsneveruninstall; Tasks: localai; Check: NeedGemma
 
 [Code]
+type
+  // MEMORYSTATUSEX (für GlobalMemoryStatusEx)
+  TLocalAiMemoryStatus = record
+    dwLength: DWORD;
+    dwMemoryLoad: DWORD;
+    ullTotalPhys: Int64;
+    ullAvailPhys: Int64;
+    ullTotalPageFile: Int64;
+    ullAvailPageFile: Int64;
+    ullTotalVirtual: Int64;
+    ullAvailVirtual: Int64;
+    ullAvailExtendedVirtual: Int64;
+  end;
+
 var
   LocalAiPage: TDownloadWizardPage;
   LMStudioTestDone: Boolean;
@@ -86,19 +110,65 @@ var
   // Dann gehört er dem Anwender und wird nie gelöscht – auch wenn das Programm
   // an einem unüblichen Ort lag und deshalb als "nicht installiert" erkannt wurde.
   LMStudioDataPreExisting: Boolean;
-  // Die lokale KI wurde abgewählt, weil zu wenig Platz frei ist.
+  // Die lokale KI wurde abgewählt, weil zu wenig Platz frei ist (LocalAiNeedGB wären nötig)
+  // oder weil der Arbeitsspeicher für das Sprachmodell nicht reicht.
   LocalAiNoSpace: Boolean;
+  LocalAiNeedGB: Integer;
+  LocalAiNoRam: Boolean;
+  // Die lokale KI wird in diesem Lauf nicht eingerichtet (zu wenig Platz oder
+  // Arbeitsspeicher, Update von der Installation für alle Benutzer). Gilt zusätzlich zur
+  // abgewählten Aufgabe "localai": Es wird auch dann nichts geladen, wenn die Abwahl
+  // einmal nicht greifen sollte.
+  LocalAiSkipped: Boolean;
+
+function LocalAiGlobalMemoryStatusEx(var Buffer: TLocalAiMemoryStatus): BOOL;
+  external 'GlobalMemoryStatusEx@kernel32.dll stdcall delayload';
 
 // ── Ist LM Studio schon installiert? ────────────────────────────────────────
+// Dieselben Orte wie in der App (services\local_server.py: _program_dirs und
+// _APP_LOCATIONS) – ein Test vergleicht beide Listen. Sonst installierte das Setup ein
+// zweites LM Studio neben eines, das die App längst kennt. "*" = jeder Unterordner.
+function AppExists(const Base, Folder, Exe: String): Boolean;
+var
+  FindRec: TFindRec;
+begin
+  Result := False;
+  if Folder <> '*' then
+  begin
+    Result := FileExists(Base + '\' + Folder + '\' + Exe);
+    exit;
+  end;
+  if FindFirst(Base + '\*', FindRec) then
+  try
+    repeat
+      if ((FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0)
+         and (FindRec.Name <> '.') and (FindRec.Name <> '..') then
+        Result := FileExists(Base + '\' + FindRec.Name + '\' + Exe);
+    until Result or (not FindNext(FindRec));
+  finally
+    FindClose(FindRec);
+  end;
+end;
+
+function LMStudioIn(const Base: String): Boolean;
+begin
+  Result := AppExists(Base, 'LM Studio', 'LM Studio.exe')
+         or AppExists(Base, 'LM-Studio', 'LM Studio.exe')
+         or AppExists(Base, 'LMStudio', 'LM Studio.exe')
+         or AppExists(Base, 'Bionic', 'Bionic.exe')
+         or AppExists(Base, '*', 'LM Studio.exe');
+end;
+
 function LMStudioInstalled(): Boolean;
 begin
 #ifdef LokaleKiTest
   // Im Installer-Test wird LM Studio nur heruntergeladen, nicht installiert.
   Result := LMStudioTestDone;
 #else
-  Result := FileExists(ExpandConstant('{localappdata}\Programs\LM Studio\LM Studio.exe'))
-         or FileExists(ExpandConstant('{localappdata}\Programs\Bionic\Bionic.exe'))
-         or FileExists(ExpandConstant('{%ProgramW6432}\LM Studio\LM Studio.exe'));
+  Result := LMStudioIn(ExpandConstant('{localappdata}\Programs'))
+         or LMStudioIn(ExpandConstant('{commonpf32}'));
+  if (not Result) and IsWin64 then
+    Result := LMStudioIn(ExpandConstant('{commonpf64}'));
 #endif
 end;
 
@@ -121,11 +191,53 @@ begin
   Result := not GemmaModelPresent();
 end;
 
-// ── Zu wenig Platz: lokale KI stillschweigend weglassen (keine Rückfrage) ───
-// Blitzdiktat selbst läuft auch ohne; die KI lässt sich später einrichten.
+// ── Lokale KI in diesem Lauf weglassen / ist sie vorgesehen? ────────────────
+procedure SkipLocalAi();
+begin
+  LocalAiSkipped := True;
+  WizardSelectTasks('!localai');
+end;
+
+function LocalAiSelected(): Boolean;
+begin
+  Result := WizardIsTaskSelected('localai');
+  if LocalAiSkipped then
+    Result := False;
+end;
+
+// ── Wie viel Platz muss frei sein? Hängt davon ab, was noch fehlt (0 = nichts) ──
+function LocalAiNeededFreeGB(): Integer;
+begin
+  if NeedLMStudio() and NeedGemma() then
+    Result := {#LocalAiMinFreeGB}
+  else if NeedGemma() then
+    Result := {#LocalAiMinFreeGemmaGB}
+  else if NeedLMStudio() then
+    Result := {#LocalAiMinFreeLMStudioGB}
+  else
+    Result := 0;
+end;
+
+// ── Arbeitsspeicher des Rechners in MB (0 = nicht ermittelbar) ──────────────
+function TotalRamMB(): Int64;
+var
+  Status: TLocalAiMemoryStatus;
+begin
+  Result := 0;
+  try
+    Status.dwLength := SizeOf(Status);
+    if LocalAiGlobalMemoryStatusEx(Status) then
+      Result := Status.ullTotalPhys div 1048576;
+  except
+    Log('Lokale KI: Arbeitsspeicher nicht ermittelbar (' + GetExceptionMessage + ').');
+  end;
+end;
+
+// ── Zu wenig Platz oder Arbeitsspeicher: lokale KI stillschweigend weglassen ──
+// (keine Rückfrage). Blitzdiktat selbst läuft auch ohne; die KI lässt sich später einrichten.
 procedure InitializeWizard();
 var
-  FreeBytes, TotalBytes: Int64;
+  FreeBytes, TotalBytes, RamMB: Int64;
 begin
   LocalAiPage := CreateDownloadPage(
     'Lokale KI wird heruntergeladen',
@@ -135,13 +247,28 @@ begin
   LMStudioPreExisting := LMStudioInstalled();
   GemmaPreExisting := GemmaModelPresent();
   LMStudioDataPreExisting := DirExists(ExpandConstant('{%USERPROFILE}\.lmstudio'));
-  if GetSpaceOnDisk64(ExpandConstant('{%USERPROFILE}'), FreeBytes, TotalBytes) then
-    if FreeBytes < Int64({#LocalAiMinFreeGB}) * 1073741824 then
+  // Platz: nur so viel verlangen, wie für das Fehlende nötig ist. Ist alles schon da,
+  // wird nichts geladen – dann gibt es auch keine Schwelle.
+  LocalAiNeedGB := LocalAiNeededFreeGB();
+  if (LocalAiNeedGB > 0) and GetSpaceOnDisk64(ExpandConstant('{%USERPROFILE}'), FreeBytes, TotalBytes) then
+    if FreeBytes < Int64(LocalAiNeedGB) * 1073741824 then
     begin
-      WizardSelectTasks('!localai');
+      SkipLocalAi();
       LocalAiNoSpace := True;
-      Log('Lokale KI: weniger als {#LocalAiMinFreeGB} GB frei, wird übersprungen.');
+      Log('Lokale KI: weniger als ' + IntToStr(LocalAiNeedGB) + ' GB frei, wird übersprungen.');
     end;
+  // Arbeitsspeicher: Das Modell nur laden, wenn der Rechner es auch nach dem Maßstab der
+  // App schafft. Ein schon vorhandenes Modell wird wie in der App einfach genutzt.
+  if NeedGemma() then
+  begin
+    RamMB := TotalRamMB();
+    if (RamMB > 0) and (RamMB < {#LocalAiMinRamMB}) then
+    begin
+      SkipLocalAi();
+      LocalAiNoRam := True;
+      Log('Lokale KI: zu wenig Arbeitsspeicher für das Sprachmodell, wird übersprungen.');
+    end;
+  end;
 end;
 
 // ── Download vor der Installation ───────────────────────────────────────────
@@ -178,7 +305,7 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
-  if WizardIsTaskSelected('localai') then
+  if LocalAiSelected() then
     DownloadLocalAi();
 end;
 
@@ -190,10 +317,14 @@ var
   LM, Gemma: Boolean;
 begin
   Result := 'Lokale KI – Textverarbeitung ohne Internet und ohne OpenAI-Schlüssel:' + NewLine;
-  if not WizardIsTaskSelected('localai') then
+  if not LocalAiSelected() then
   begin
-    if LocalAiNoSpace then
-      Result := Result + Space + 'Wird nicht eingerichtet: es sind weniger als {#LocalAiMinFreeGB} GB frei.' + NewLine +
+    if LocalAiNoRam then
+      Result := Result + Space + 'Wird nicht eingerichtet: Für das Sprachmodell hat dieser Rechner' + NewLine +
+                Space + 'zu wenig Arbeitsspeicher (rund 10 GB nötig). Die Textverarbeitung' + NewLine +
+                Space + 'läuft mit einem OpenAI-Schlüssel (Einstellungen von Blitzdiktat).'
+    else if LocalAiNoSpace then
+      Result := Result + Space + 'Wird nicht eingerichtet: es sind weniger als ' + IntToStr(LocalAiNeedGB) + ' GB frei.' + NewLine +
                 Space + 'Das lässt sich später in den Einstellungen von Blitzdiktat nachholen.'
     else
       Result := Result + Space + 'Wird von diesem Setup nicht verändert.';
@@ -264,33 +395,57 @@ begin
 end;
 
 // ── Deinstallation: lokale KI entfernen, soweit Blitzdiktat sie installiert hat
+// Entfernt nur die eine Modelldatei, die das Setup geladen hat – nicht den Ordner samt
+// allem, was der Anwender dort inzwischen selbst abgelegt hat (andere Fassungen des
+// Modells, Bildanhang). Der Ordner verschwindet nur, wenn er danach leer ist.
+procedure RemoveGemmaFile();
+var
+  GemmaDir, GemmaPath: String;
+begin
+  GemmaDir := ExpandConstant('{%USERPROFILE}\.lmstudio\models\lmstudio-community\gemma-4-E2B-it-GGUF');
+  GemmaPath := GemmaDir + '\{#GemmaFile}';
+  if FileExists(GemmaPath) and (not DeleteFile(GemmaPath)) then
+    Log('Lokale KI: Die Modelldatei ließ sich nicht löschen (noch in Benutzung?).');
+  RemoveDir(GemmaDir);
+end;
+
 procedure RemoveLocalAi();
 var
   ResultCode: Integer;
-  AppDir, Uninstaller, GemmaDir, Question: String;
-  OwnsData: Boolean;
+  AppDir, Uninstaller, Question: String;
+  OwnsLM, OwnsGemma, OwnsData, Keep: Boolean;
 begin
+  OwnsLM := Owns('lmstudio');
+  OwnsGemma := Owns('gemma');
   OwnsData := Owns('lmstudio_data');
-  GemmaDir := ExpandConstant('{%USERPROFILE}\.lmstudio\models\lmstudio-community\gemma-4-E2B-it-GGUF');
-  // Nie ungefragt: Der Anwender kann LM Studio inzwischen selbst nutzen (eigene Modelle,
-  // Chats). Vorgabe und stille Deinstallation: behalten.
-  if Owns('lmstudio') then
+  if not (OwnsLM or OwnsGemma) then
   begin
-    if OwnsData then
-      Question := 'Blitzdiktat hat LM Studio (lokale KI) mit installiert.' + #13#10#13#10 +
-                  'Soll LM Studio samt allen Sprachmodellen und Chats ebenfalls entfernt werden?'
-    else
-      Question := 'Blitzdiktat hat LM Studio (lokale KI) mit installiert.' + #13#10#13#10 +
-                  'Soll LM Studio ebenfalls entfernt werden? Sprachmodelle und Chats, die schon ' +
-                  'vorher da waren, bleiben erhalten.';
-    if UninstallSilent() or (SuppressibleMsgBox(Question, mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) <> IDYES) then
-    begin
-      Log('Lokale KI: LM Studio bleibt auf Wunsch installiert.');
-      DeleteFile(OwnershipFile());
-      exit;
-    end;
+    DeleteFile(OwnershipFile());
+    exit;
   end;
-  if Owns('lmstudio') then
+  // Nie ungefragt: Der Anwender kann LM Studio und das Modell inzwischen selbst nutzen
+  // (eigene Modelle, Chats). Vorgabe und stille Deinstallation: behalten. Das gilt auch,
+  // wenn LM Studio schon vorher da war und nur das Modell vom Setup stammt.
+  if OwnsLM and OwnsData then
+    Question := 'Blitzdiktat hat LM Studio (lokale KI) mit installiert.' + #13#10#13#10 +
+                'Soll LM Studio samt allen Sprachmodellen und Chats ebenfalls entfernt werden?'
+  else if OwnsLM then
+    Question := 'Blitzdiktat hat LM Studio (lokale KI) mit installiert.' + #13#10#13#10 +
+                'Soll LM Studio ebenfalls entfernt werden? Sprachmodelle und Chats, die schon ' +
+                'vorher da waren, bleiben erhalten.'
+  else
+    Question := 'Blitzdiktat hat das Sprachmodell Gemma 4 E2B (3,4 GB) für LM Studio heruntergeladen.' + #13#10#13#10 +
+                'Soll das Modell ebenfalls entfernt werden? LM Studio selbst bleibt installiert.';
+  Keep := UninstallSilent();
+  if not Keep then
+    Keep := SuppressibleMsgBox(Question, mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) <> IDYES;
+  if Keep then
+  begin
+    Log('Lokale KI: bleibt erhalten (auf Wunsch oder stille Deinstallation).');
+    DeleteFile(OwnershipFile());
+    exit;
+  end;
+  if OwnsLM then
   begin
     Exec('taskkill.exe', '/f /im "LM Studio.exe"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
     Exec('taskkill.exe', '/f /im lms.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
@@ -308,17 +463,17 @@ begin
       DelTree(ExpandConstant('{%USERPROFILE}\.lmstudio'), True, True, True);
       DelTree(ExpandConstant('{userappdata}\LM Studio'), True, True, True);
     end
-    else if Owns('gemma') then
-      DelTree(GemmaDir, True, True, True);
+    else if OwnsGemma then
+      RemoveGemmaFile();
     DeleteFile(ExpandConstant('{userdesktop}\LM Studio.lnk'));
     DeleteFile(ExpandConstant('{userprograms}\LM Studio.lnk'));
     RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'electron.app.LM Studio');
     Log('Lokale KI: LM Studio und Zubehör entfernt.');
   end
-  else if Owns('gemma') then
+  else
   begin
-    // LM Studio war vorher da: nur das von uns geladene Modell entfernen.
-    DelTree(GemmaDir, True, True, True);
+    // LM Studio war vorher da: nur die von uns geladene Modelldatei entfernen.
+    RemoveGemmaFile();
     Log('Lokale KI: Modell entfernt (LM Studio bleibt, es war schon vorher installiert).');
   end;
   DeleteFile(OwnershipFile());
@@ -344,7 +499,10 @@ begin
       WizardForm.StatusLabel.Caption := 'Lokale KI wird eingerichtet …';
       WizardForm.FilenameLabel.Caption := '';
       // Als der angemeldete Benutzer (LM Studio installiert sich in das
-      // Benutzerprofil), ohne sichtbares Fenster.
+      // Benutzerprofil), ohne sichtbares Fenster. Bewusst ohne Zeitlimit: Inno Setup
+      // kann nur "warten bis beendet" oder "gar nicht warten"; ein Limit bräuchte
+      // eigene Windows-Aufrufe (CreateProcess/WaitForSingleObject) mitten im Setup.
+      // Die App hat für denselben Schritt ein Limit von 15 Minuten.
       if not ExecAsOriginalUser(SetupFile, '/S', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
         Log('LM Studio: Installer konnte nicht gestartet werden, Code ' + IntToStr(ResultCode))
       else
@@ -398,7 +556,7 @@ procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
   begin
-    if WizardIsTaskSelected('localai') then
+    if LocalAiSelected() then
       SetUpLocalAi()
     else
       Log('Lokale KI: Aufgabe nicht gewählt.');

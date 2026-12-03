@@ -9,12 +9,15 @@ Die zweite Instanz bittet die erste, ihr Fenster zu zeigen, und beendet sich.
 
 import ctypes
 import threading
+import time
 from typing import Callable
 
 _MUTEX_NAME = "Local\\Blitzdiktat-Instanz"
 _EVENT_NAME = "Local\\Blitzdiktat-Fenster-zeigen"
 _ERROR_ALREADY_EXISTS = 183
 _WAIT_OBJECT_0 = 0
+_CALLBACK_TRIES = 20              # so oft wird ein gescheiterter Rückruf wiederholt …
+_CALLBACK_RETRY_S = 0.5           # … mit dieser Pause dazwischen (zusammen 10 Sekunden)
 
 _handles: list[int] = []          # offen halten, solange das Programm läuft
 _events: dict[str, int] = {}      # "Fenster zeigen"-Ereignis der ersten Instanz, je Name
@@ -83,9 +86,14 @@ def on_second_start(callback: Callable[[], None], event_name: str = _EVENT_NAME)
         while True:
             if k.WaitForSingleObject(event, 0xFFFFFFFF) != _WAIT_OBJECT_0:
                 return
-            try:
-                callback()
-            except Exception:
-                pass
+            # Scheitert der Rückruf (das Fenster ist noch nicht so weit: Tk nimmt Aufrufe aus
+            # Nebenthreads erst an, wenn die Hauptschleife läuft), nicht aufgeben – das
+            # Ereignis ist verbraucht, niemand holte den Zweitstart sonst nach.
+            for _ in range(_CALLBACK_TRIES):
+                try:
+                    callback()
+                    break
+                except Exception:
+                    time.sleep(_CALLBACK_RETRY_S)
 
     threading.Thread(target=wait, daemon=True, name="zweitstart").start()

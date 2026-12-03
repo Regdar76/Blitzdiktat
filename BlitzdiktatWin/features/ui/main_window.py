@@ -13,6 +13,7 @@ import customtkinter as ctk
 from app_state import AppState
 from features.workflows.base_workflow import WorkflowPhase, WorkflowType
 from services import local_ai_setup, paste_service
+from services.hotkey_service import HotkeyService
 from version import __version__
 from services.audio_recorder import recordings_dir
 from services.transcript_store import transcripts_dir
@@ -84,6 +85,12 @@ class MainWindow:
 
     def quit(self) -> None:
         self._root.after(0, self._do_quit)
+
+    def call_when_running(self, callback) -> None:
+        """Führt ``callback`` aus, sobald die Hauptschleife läuft (Aufruf aus dem Hauptthread).
+        Für alles, was danach aus Nebenthreads auf das Fenster zugreift: Vor der Hauptschleife
+        weist Tk solche Aufrufe nach einer Sekunde ab."""
+        self._root.after(0, callback)
 
     def _do_quit(self) -> None:
         # Der Entwurf der Notiz wird verzögert gespeichert – vor dem Beenden nachholen.
@@ -368,8 +375,9 @@ class MainWindow:
             WorkflowType.PROTOKOLL:      s.hotkey_protokoll,
             WorkflowType.NOTIZ:          s.hotkey_notiz,
         }.get(wtype, "")
-        if hk_raw:
-            hk = "+".join(p.capitalize() for p in hk_raw.split("+"))
+        # Ein unbrauchbares Kürzel ist nicht gebunden – dann auch keines versprechen.
+        if hk_raw and not HotkeyService.problem(hk_raw):
+            hk = "+".join(p.strip().capitalize() for p in hk_raw.split("+"))
             return f"{wtype.subtitle}  ·  {hk}"
         return wtype.subtitle
 
@@ -456,6 +464,10 @@ class MainWindow:
                 self._setup_overlay.place(in_=self._workflow_frame, x=0, y=0, relwidth=1, relheight=1)
                 self._setup_overlay.lift()
                 self._update_ui()
+                if self._root.state() == "withdrawn":
+                    # Die App ist ab jetzt gesperrt (z. B. wurde aus dem stillen Start der
+                    # lokalen KI ein Modell-Download): Das soll man sehen, nicht erraten.
+                    self._do_show()
         elif self._setup_visible:
             self._setup_visible = False
             self._setup_bar.stop()
@@ -465,6 +477,10 @@ class MainWindow:
 
     def _poll_setup(self) -> None:
         self._refresh_setup_overlay()
+        starting = bool(self._app.local_ai_starting())
+        if starting != getattr(self, "_ai_starting_shown", False):
+            self._ai_starting_shown = starting
+            self._update_ui()                # Statuszeile: "Lokale KI startet noch" kommt und geht
         self._root.after(400, self._poll_setup)
 
     def _update_note_window(self) -> None:
@@ -516,6 +532,15 @@ class MainWindow:
             self._status_label.configure(
                 text="⚠️  " + (msg if len(msg) <= 90 else msg[:87] + "..."),
                 text_color="#EF4444",
+            )
+        elif self._app.status_notice:
+            # Dauerhafter Hinweis (Einstellungen nicht lesbar / zurückgesetzt): Die
+            # Benachrichtigung am Tray-Symbol allein ist schnell übersehen.
+            self._status_label.configure(text=self._app.status_notice, text_color="#F59E0B")
+        elif self._app.local_ai_starting():
+            self._status_label.configure(
+                text="🖥️  Lokale KI startet noch – das Diktat geht schon",
+                text_color=("#6B7280", "#9CA3AF"),
             )
         else:
             if not self._app.is_configured:

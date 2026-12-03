@@ -71,7 +71,6 @@ def test_hinweis_ist_auf_eine_lesbare_laenge_begrenzt():
 @pytest.mark.parametrize("term, heard, expected", [
     ("Thomas", "Tomas ist da", "Thomas ist da"),
     ("Meier", "Herr Meyer kommt", "Herr Meier kommt"),
-    ("Karstens", "Firma Carstens", "Firma Karstens"),
     ("Stephan", "mit Stefan", "mit Stephan"),
     ("Kathrin", "Frau Katrin", "Frau Kathrin"),
 ])
@@ -115,7 +114,12 @@ def test_leeres_vokabular_aendert_nichts():
 # ── Mehrteilige Begriffe und eigene Ersetzungen ─────────────────────────────
 
 def test_mehrteilige_begriffe_werden_vereinheitlicht():
+    """Angeglichen wird die Trennung. Zusammengeschriebenes ("Email") bleibt seit der dritten
+    Nachprüfung stehen – sonst wurde aus "Vorort" ein "Vor-Ort". Dafür gibt es die Ersetzung."""
     vocab("Online-KI", "E-Mail")
+    assert v.apply("Die online KI schreibt eine E Mail und eine Email.") == \
+        "Die Online-KI schreibt eine E-Mail und eine Email."
+    vocab("Online-KI", "Email -> E-Mail")
     assert v.apply("Die online KI schreibt eine Email.") == "Die Online-KI schreibt eine E-Mail."
 
 
@@ -273,8 +277,12 @@ def test_ersetzungen_mit_ziffern_und_zeichen_wirken(zeile, text, erwartet):
     assert v.apply(text) == erwartet
 
 
-def test_c_und_k_nur_vor_dunklen_vokalen():
+def test_c_und_k_werden_nur_noch_auf_ausdrueckliche_zeile_ersetzt():
+    """Bis zur dritten Nachprüfung glich die App C/K am Wortanfang selbst an – und machte aus
+    "Kollege" ein "College". Jetzt braucht "Carstens" die Zeile "Carstens -> Karstens"."""
     vocab("Celle", "Karstens")
+    assert v.apply("Die Kelle liegt bei Carstens.") == "Die Kelle liegt bei Carstens."
+    vocab("Celle", "Carstens -> Karstens")
     assert v.apply("Die Kelle liegt bei Carstens.") == "Die Kelle liegt bei Karstens."
 
 

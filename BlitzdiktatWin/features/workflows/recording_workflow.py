@@ -105,10 +105,10 @@ class RecordingWorkflow(BaseWorkflow):
 
             # Schreibweisen aus dem Vokabular durchsetzen – vor der Verarbeitung (damit
             # die Text-KI schon die richtigen Namen sieht) und danach (falls sie sie ändert).
-            raw = vocabulary_service.apply(raw, self._transcribe_terms())
+            raw = vocabulary_service.apply(raw, own_terms=self._transcribe_terms())
             if self.PROCESS_STATUS:
                 self._set_phase(WorkflowPhase.PROCESSING, self.PROCESS_STATUS)
-            result = vocabulary_service.apply(self._process(raw), self._transcribe_terms())
+            result = vocabulary_service.apply(self._process(raw), own_terms=self._transcribe_terms())
 
             done_status = f"Fertig. ({hint})" if hint else "Fertig."
             self._set_phase(WorkflowPhase.DONE, status=done_status)

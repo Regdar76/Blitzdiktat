@@ -15,7 +15,7 @@ from openai import (
     OpenAI,
 )
 
-from . import credentials_service, local_server, output_cleanup, prompts
+from . import credentials_service, lektor, local_server, output_cleanup, prompts
 from .credentials_service import load_api_key
 from .date_annotator import annotate_dates
 
@@ -218,6 +218,59 @@ async def protokoll(text: str, system_prompt: str = "", today: datetime.date | N
 async def add_emojis(text: str, density: str = "mittel") -> str:
     prompt = _build_emoji_prompt(density)
     return await _complete(text, prompt, model=_model_fast, temperature=0.3)
+
+
+# ── E-Mail-Lektor (Notiz-Fenster) ───────────────────────────────────────────
+# Der zitierte Verlauf einer E-Mail geht nie an das Modell und bleibt unverändert.
+
+EMAIL_REFERENCE_CHARS = 6000       # so viel von der erhaltenen E-Mail liest das Modell mit
+
+
+async def proofread(text: str) -> str:
+    """Korrigiert nur Rechtschreibung, Grammatik und Zeichensetzung. Lange Texte gehen
+    absatzweise an das Modell, damit auch ein kleines lokales Modell sie ganz schafft."""
+    own, quoted = lektor.split_quoted(text)
+    parts: list[str] = []
+    for block in lektor.split_blocks(own):
+        if not block.strip():
+            parts.append(block)
+            continue
+        result = await _complete(
+            prompts.lektor_user(block, "Gib jetzt nur den korrigierten Text aus."),
+            prompts.KORREKTUR_SYSTEM_PROMPT, model=_model_fast, temperature=0.0,
+        )
+        parts.append(lektor.keep_edges(block, output_cleanup.strip_wrapping(result)))
+    return "".join(parts) + quoted
+
+
+async def lektorat(text: str, settings: "TextImprovementSettings", tone: str = "") -> str:
+    """Überarbeitet Formulierung und Lesefluss. tone leer: wie in den Einstellungen für
+    Blitzdiktat+ (eigener Prompt, Ton, Kontext); sonst "formal", "friendly" oder "short"."""
+    own, quoted = lektor.split_quoted(text)
+    if tone:
+        result = await _complete(
+            prompts.lektor_user(own, "Gib jetzt nur den überarbeiteten Text aus."),
+            prompts.lektor_system_prompt(tone, list(getattr(settings, "custom_terms", None) or [])),
+            model=_model_fast, temperature=0.3,
+        )
+        result = output_cleanup.strip_wrapping(result)
+    else:
+        result = await improve(own, settings)
+    return lektor.keep_edges(own, result) + quoted
+
+
+async def write_email(notes: str, reference: str = "", tone: str = "", terms: list[str] | None = None) -> str:
+    """Macht aus Stichworten oder einem Diktat eine fertige E-Mail. Mit reference (der
+    erhaltenen E-Mail) wird es eine Antwort darauf."""
+    reference = reference.strip()[:EMAIL_REFERENCE_CHARS]
+    # Du oder Sie: was die Stichworte ausdrücklich sagen, sonst wie die erhaltene E-Mail.
+    address = lektor.said_address(notes) or lektor.used_address(reference)
+    result = await _complete(
+        prompts.email_user(notes.strip(), reference),
+        prompts.email_system_prompt(tone, bool(reference), terms, address),
+        model=_model_quality, temperature=0.3,
+    )
+    return output_cleanup.strip_wrapping(result)
 
 
 async def _complete(text: str, system_prompt: str, model: str, temperature: float) -> str:
