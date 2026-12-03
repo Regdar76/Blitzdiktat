@@ -76,6 +76,7 @@ class ProtokollWorkflow(RecordingWorkflow):
 
     def _run_import(self, path: str) -> None:
         ext = os.path.splitext(path)[1].lower()
+        transcript = ""          # nur bei Audio: die Erkennung kann eine Stunde gedauert haben
         try:
             if ext in AUDIO_EXTENSIONS:
                 status = (
@@ -88,6 +89,7 @@ class ProtokollWorkflow(RecordingWorkflow):
                     path, self._language, self._transcribe_terms(),
                     self._backend, self._local_model,
                 )
+                transcript = raw
             elif ext in TEXT_EXTENSIONS:
                 hint = ""
                 raw = read_text_file(path).strip()
@@ -107,4 +109,4 @@ class ProtokollWorkflow(RecordingWorkflow):
             self._set_phase(WorkflowPhase.DONE, status=done_status)
             self._emit_output(protokoll)
         except Exception as e:
-            self._set_phase(WorkflowPhase.ERROR, error=friendly_message(e))
+            self._fail(e, transcript)

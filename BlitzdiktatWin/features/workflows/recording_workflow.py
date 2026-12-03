@@ -114,17 +114,27 @@ class RecordingWorkflow(BaseWorkflow):
             self._set_phase(WorkflowPhase.DONE, status=done_status)
             self._emit_output(result)
         except Exception as e:
-            # Die Aufnahme bleibt erhalten (wie bei Erfolg, 14 Tage). War die Erkennung
-            # schon fertig und nur die Verarbeitung scheiterte, den erkannten Text sichern –
-            # sonst wäre z. B. ein einstündiges Protokoll bei einem KI-Fehler verloren.
-            note = ""
-            if raw.strip():
-                try:
-                    save_transcript(raw, f"{self.workflow_type.display_name} (Rohtext, Verarbeitung fehlgeschlagen)")
-                    note = " Rohtext gesichert (Transkriptionen)."
-                except Exception:
-                    pass
-            self._set_phase(WorkflowPhase.ERROR, error=friendly_message(e) + note)
+            self._fail(e, raw)
+
+    def _fail(self, error: Exception, raw: str = "") -> None:
+        """Meldet den Fehler. Die Aufnahme bleibt erhalten (wie bei Erfolg, 14 Tage). War die
+        Erkennung schon fertig und nur die Verarbeitung scheiterte, wird der erkannte Text
+        gesichert – sonst wäre z. B. ein einstündiges Protokoll bei einem KI-Fehler verloren.
+
+        Der Hinweis steht vorn (das Hauptfenster kürzt lange Meldungen) und nur, wenn die
+        Datei wirklich geschrieben wurde.
+        """
+        note = ""
+        if raw.strip():
+            try:
+                saved = save_transcript(
+                    raw, f"{self.workflow_type.display_name} (Rohtext, Verarbeitung fehlgeschlagen)"
+                )
+                if saved != "":
+                    note = "Rohtext gesichert (Transkriptionen). "
+            except Exception:
+                pass
+        self._set_phase(WorkflowPhase.ERROR, error=note + friendly_message(error))
 
     def _transcribe_terms(self) -> list[str]:
         if self._custom_terms is not None:

@@ -22,7 +22,7 @@ def transcripts_dir() -> str:
 def save_transcript(text: str, workflow_name: str = "") -> str:
     """
     Speichert *text* als .txt-Datei im Transkriptionsordner.
-    Gibt den Dateipfad zurück.
+    Gibt den Dateipfad zurück – leer, wenn das Schreiben nicht gelang.
     """
     ts = datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
     filename = f"blitzdiktat_{ts}.txt"
@@ -38,7 +38,7 @@ def save_transcript(text: str, workflow_name: str = "") -> str:
         with open(path, "w", encoding="utf-8") as f:
             f.write(header + text)
     except Exception:
-        pass
+        return ""
     return path
 
 

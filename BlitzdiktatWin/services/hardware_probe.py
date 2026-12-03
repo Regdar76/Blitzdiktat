@@ -62,11 +62,15 @@ _SURVEY_GPU = re.compile(r"^(?P<name>.+?)\s+\((?P<kind>[^)]*)\)\s+(?P<size>[\d.,
 
 
 def parse_lms_survey(output: str) -> list[Gpu]:
-    """Zeilen wie "NVIDIA GeForce RTX 2080 Ti (CUDA, Discrete)   11.00 GiB"."""
+    """Zeilen wie "NVIDIA GeForce RTX 2080 Ti (CUDA, Discrete)   11.00 GiB".
+
+    Eingebaute Grafik ("Integrated") zählt nicht: Ihr "Grafikspeicher" ist geteilter
+    Arbeitsspeicher, und schnell wie eine Grafikkarte ist sie nicht.
+    """
     gpus: list[Gpu] = []
     for line in output.splitlines():
         m = _SURVEY_GPU.match(line.strip())
-        if not m:
+        if not m or "integrated" in m.group("kind").lower():
             continue
         size = float(m.group("size").replace(",", "."))
         if m.group("unit") in ("MiB", "MB"):

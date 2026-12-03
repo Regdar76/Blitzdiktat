@@ -7,14 +7,18 @@ Sprachmodell) bereit ist, und holt nach, was fehlt:
 
   1. LM Studio fehlt          → pinned Installer laden, Prüfsumme prüfen, still installieren.
   2. Server läuft nicht       → starten (siehe local_server).
-  3. Hardware prüfen          → bestes Modell wählen, das auf diesem Rechner flott läuft.
-  4. Modell fehlt             → herunterladen. Bis dahin arbeitet ein schon installiertes
-                                Modell weiter; danach wird umgeschaltet.
+  3. Eingestelltes Modell da  → dabei bleibt es.
+  4. Sonst                    → das beste schon installierte Modell, das auf diesem Rechner
+                                läuft. Ist keines installiert: das Standardmodell laden.
   5. Modell laden             → mit ausreichender Kontextlänge.
 
+Die Automatik lädt von sich aus nie ein größeres Modell nach – das bleibt dem Nutzer in
+den Einstellungen überlassen (Hardware prüfen, Tempo messen, "Herunterladen und verwenden").
+
 Eine manuelle Wahl des Nutzers (Erweitert) schaltet die Automatik aus
-(``settings.local_ai_auto``). Läuft die KI nicht auf diesem Rechner oder hat der
-Nutzer einen OpenAI-Schlüssel und nichts anderes gewählt, passiert nichts.
+(``settings.local_ai_auto``). Zeigt die Adresse nicht auf LM Studio auf diesem Rechner
+(anderer Rechner, oder ein anderes Programm wie Ollama auf einem anderen Port) oder hat
+der Nutzer einen OpenAI-Schlüssel und nichts anderes gewählt, passiert nichts.
 """
 
 import hashlib
@@ -74,6 +78,11 @@ def is_working() -> bool:
     return status.state == WORKING
 
 
+def is_running() -> bool:
+    """Läuft die Einrichtung gerade (im Hintergrund-Thread)?"""
+    return _run_lock.locked()
+
+
 def mark_starting() -> None:
     """Sofort als "in Arbeit" melden, noch bevor der Hintergrund-Thread läuft –
     sonst wäre die App in den ersten Augenblicken schon bedienbar."""
@@ -100,7 +109,10 @@ def needs_local_ai(settings) -> bool:
     if not getattr(settings, "local_ai_auto", True):
         return False
     url = llm_service.normalize_base_url(settings.custom_llm_base_url) or llm_service.DEFAULT_CUSTOM_BASE_URL
-    if not local_server.is_local_url(url):
+    # Nur LM Studio auf diesem Rechner (Port 1234). Hinter einer anderen Adresse steht ein
+    # anderer Rechner oder ein anderes Programm (Ollama, llama-server …) – dort wird nichts
+    # installiert und nichts umgestellt.
+    if not local_server.is_lm_studio_url(url):
         return False
     if settings.llm_provider == llm_service.PROVIDER_CUSTOM:
         return True
@@ -338,6 +350,33 @@ def _activate(settings, save, server_name: str) -> None:
     save()
 
 
+_MODELS_SETTLE_S = 45.0       # so lange auf die Modellliste warten, wenn sie anfangs leer ist
+
+
+def _model_files_on_disk() -> bool:
+    try:
+        for _root, _dirs, files in os.walk(_models_dir()):
+            if any(name.lower().endswith(".gguf") for name in files):
+                return True
+    except OSError:
+        pass
+    return False
+
+
+def _list_models(url: str, key: str) -> list[str]:
+    """Modelle des Servers. Direkt nach dem ersten Start meldet LM Studio kurz eine leere
+    Liste, obwohl Modelle auf der Platte liegen (es liest sie noch ein) – dann warten,
+    statt ein vorhandenes Modell ein zweites Mal herunterzuladen."""
+    names = llm_service.list_models(url, key, timeout=15)
+    if names or not _model_files_on_disk():
+        return names
+    deadline = time.monotonic() + _MODELS_SETTLE_S
+    while not names and time.monotonic() < deadline:
+        time.sleep(2.0)
+        names = llm_service.list_models(url, key, timeout=15)
+    return names
+
+
 def _run(settings, save, notify, force: bool = False) -> None:
     url = llm_service.normalize_base_url(settings.custom_llm_base_url) or llm_service.DEFAULT_CUSTOM_BASE_URL
     key = credentials_service.load_custom_api_key() or ""
@@ -366,39 +405,40 @@ def _run(settings, save, notify, force: bool = False) -> None:
     if not started.ok:
         raise SetupError(started.reason or "Der lokale Server ließ sich nicht starten.")
 
-    names = llm_service.list_models(url, key, timeout=15)
+    names = _list_models(url, key)
     configured = settings.custom_llm_model
-    if configured and not model_catalog.by_key(configured) and configured in names:
-        # Ein eigenes Modell des Nutzers (nicht aus unserem Katalog): nicht anfassen.
-        local_server.ensure_model_loaded(url, configured)
-        _set(READY, f"Lokale KI bereit: {configured}")
-        return
+    if configured:
+        # Das eingestellte Modell ist da: dabei bleibt es – ob eigene Wahl des Nutzers oder
+        # frühere Einrichtung. (LM Studio nennt Katalog-Modelle manchmal um; dann gilt der
+        # heutige Name.)
+        known = model_catalog.by_key(configured)
+        current = configured if configured in names else (
+            model_catalog.server_name(known, names) if known else None
+        )
+        if current:
+            _activate(settings, save, current)
+            _set(WORKING, f"Lade {known.title if known else current} …")
+            local_server.ensure_model_loaded(url, current)
+            _set(READY, f"Lokale KI bereit: {known.title if known else current}")
+            if did_work and notify:
+                notify(f"Lokale KI ist bereit: {known.title if known else current}")
+            return
 
     _set(WORKING, "Prüfe die Hardware …")
     hw = hardware_probe.detect()
-    target, interim = model_catalog.choose(hw, names)
+    target, must_download = model_catalog.choose(hw, names)
     if target is None:
         _handle_too_weak(settings, save, names, hw)
         return
 
-    if interim is not None:                      # bis das Ziel da ist, damit arbeiten
-        _activate(settings, save, model_catalog.server_name(interim, names))
-        local_server.ensure_model_loaded(url, settings.custom_llm_model)
-
-    if not model_catalog.is_installed(target, names):
+    if must_download:
         if _free_gb(os.path.expanduser("~")) < target.disk_gb + _EXTRA_FREE_GB:
-            if interim is None:
-                raise SetupError(f"Zu wenig freier Speicherplatz für {target.title}.")
-            _set(READY, f"Lokale KI bereit: {interim.title} (für {target.title} fehlt Speicherplatz)")
-            return
+            raise SetupError(f"Zu wenig freier Speicherplatz für {target.title}.")
         ok, message = _download_model(target, url, lambda text, fraction=None: _set(WORKING, text, fraction))
         if not ok:
-            if interim is None:
-                raise SetupError(message)
-            _set(READY, f"Lokale KI bereit: {interim.title} (Download von {target.title} gescheitert)")
-            return
+            raise SetupError(message)
         did_work = True
-        names = llm_service.list_models(url, key, timeout=15)
+        names = _list_models(url, key)
 
     server_name = model_catalog.server_name(target, names) or target.key
     _activate(settings, save, server_name)

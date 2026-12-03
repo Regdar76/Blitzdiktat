@@ -83,7 +83,16 @@ class MainWindow:
         self._root.after(0, self._root.withdraw)
 
     def quit(self) -> None:
-        self._root.after(0, self._root.destroy)
+        self._root.after(0, self._do_quit)
+
+    def _do_quit(self) -> None:
+        # Der Entwurf der Notiz wird verzögert gespeichert – vor dem Beenden nachholen.
+        try:
+            if self._note_window is not None and self._note_window.winfo_exists():
+                self._note_window._flush_save()
+        except Exception:
+            pass
+        self._root.destroy()
 
     def mainloop(self) -> None:
         self._root.mainloop()

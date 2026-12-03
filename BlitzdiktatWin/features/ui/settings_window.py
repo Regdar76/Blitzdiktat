@@ -282,9 +282,11 @@ class SettingsWindow(ctk.CTkToplevel):
         ctk.CTkLabel(
             scroll,
             text="Namen und Fachbegriffe in der richtigen Schreibweise — ein Begriff pro Zeile. "
-                 "Blitzdiktat schreibt sie nach jedem Diktat so, wie sie hier stehen "
-                 "(z. B. „Thorben“ statt „Torben“). Eine falsche Schreibweise einfach löschen; "
-                 "eigene Ersetzungen als „falsch -> richtig“ eintragen.",
+                 "Blitzdiktat lernt nach jedem Diktat Begriffe dazu, auch falsch erkannte: "
+                 "Die Liste durchsehen, falsche Schreibweisen löschen und speichern. Erst "
+                 "gespeicherte Begriffe schreibt Blitzdiktat im Text so, wie sie hier stehen "
+                 "(z. B. „Thorben“ statt „Torben“); neu Gelerntes ist bis dahin nur ein Hinweis "
+                 "für die Spracherkennung. Eigene Ersetzungen als „falsch -> richtig“ eintragen.",
             font=ctk.CTkFont(size=11),
             text_color=("#6B7280", "#9CA3AF"),
             wraplength=440,
@@ -484,6 +486,7 @@ class SettingsWindow(ctk.CTkToplevel):
 
         ctk.CTkLabel(scroll, text="Modell").pack(anchor="w")
         self._custom_model_var = ctk.StringVar(value=s.custom_llm_model)
+        self._sync_ai_snapshot()
         self._custom_model_box = ctk.CTkComboBox(
             scroll,
             values=[s.custom_llm_model] if s.custom_llm_model else [""],
@@ -655,10 +658,34 @@ class SettingsWindow(ctk.CTkToplevel):
             return "⚠️  Noch kein Modell gewählt: „Verbinden und speichern“ klicken."
         return f"Aktiv: {s.custom_llm_model}"
 
+    def _sync_ai_snapshot(self) -> None:
+        """Merkt sich, welche KI-Einstellungen die Felder gerade zeigen. „Einstellungen
+        speichern“ übernimmt nur Felder, die der Nutzer danach geändert hat – sonst
+        überschriebe ein altes Feld, was die automatische Einrichtung inzwischen gesetzt hat."""
+        from services import llm_service
+        s = self._app.settings
+        self._ai_snapshot = (
+            s.llm_provider,
+            llm_service.normalize_base_url(s.custom_llm_base_url) or llm_service.DEFAULT_CUSTOM_BASE_URL,
+            s.custom_llm_model,
+        )
+
+    def _show_ai_settings(self) -> None:
+        """Bringt die Felder unter „Erweitert“ auf den Stand der Einstellungen."""
+        s = self._app.settings
+        if not hasattr(self, "_custom_model_var"):
+            return
+        self._provider_var.set(s.llm_provider)
+        self._custom_model_var.set(s.custom_llm_model)
+        self._custom_url_entry.delete(0, "end")
+        self._custom_url_entry.insert(0, s.custom_llm_base_url)
+        self._sync_ai_snapshot()
+
     def _on_provider_change(self) -> None:
         self._app.settings.llm_provider = self._provider_var.get()
         self._app.settings.local_ai_auto = False      # manuelle Wahl: Automatik bleibt aus
         self._app.save_settings()
+        self._sync_ai_snapshot()
         self._custom_status.configure(
             text=self._custom_status_idle_text(), text_color=("#6B7280", "#9CA3AF"),
         )
@@ -739,6 +766,7 @@ class SettingsWindow(ctk.CTkToplevel):
         if busy and self._adv_open:
             self._toggle_advanced()                  # Modellauswahl erst nach der Einrichtung
         if self._setup_was_busy and not busy:
+            self._show_ai_settings()                 # die Einrichtung hat Anbieter/Modell gesetzt
             self._refresh_models_quietly()           # fertig: Modelle stehen jetzt zur Wahl
         self._setup_was_busy = busy
         self.after(500, self._tick_auto_status)
@@ -776,6 +804,7 @@ class SettingsWindow(ctk.CTkToplevel):
         self._provider_var.set(llm_service.PROVIDER_CUSTOM)
         self._custom_model_var.set(model_id)
         self._app.save_settings()
+        self._sync_ai_snapshot()
         self._custom_status.configure(
             text=self._custom_status_idle_text(), text_color=("#6B7280", "#9CA3AF"),
         )
@@ -804,6 +833,7 @@ class SettingsWindow(ctk.CTkToplevel):
             self._set_model_choices(result["models"])
             if self._app.heal_local_model(result["models"]):
                 self._custom_model_var.set(self._app.settings.custom_llm_model)
+                self._sync_ai_snapshot()
                 self._custom_status.configure(
                     text=self._custom_status_idle_text(), text_color=("#6B7280", "#9CA3AF"),
                 )
@@ -813,6 +843,7 @@ class SettingsWindow(ctk.CTkToplevel):
 
     def _custom_connect_done(self, url: str, key: str, result: dict) -> None:
         s = self._app.settings
+        self.after_idle(self._sync_ai_snapshot)      # danach zeigen die Felder den gespeicherten Stand
         # Adresse und Key auch bei Fehlschlag merken – der Server kann später starten.
         s.custom_llm_base_url = url
         s.local_ai_auto = False                  # manuelle Wahl: Automatik bleibt aus
@@ -871,17 +902,45 @@ class SettingsWindow(ctk.CTkToplevel):
             credentials_service.delete_api_key()
             self._show_toast("API Key gelöscht")
 
+    def _hotkey_problem(self, hotkeys: dict[str, str]) -> str | None:
+        """Erste Beanstandung an den eingegebenen Tastenkürzeln (None = alle in Ordnung)."""
+        from services.hotkey_service import HotkeyService
+        seen: dict[frozenset, str] = {}
+        for name, combo in hotkeys.items():
+            problem = HotkeyService.problem(combo)
+            if problem:
+                return f"Tastenkürzel für {name}: {problem}"
+            if combo:
+                keys = HotkeyService._parse(combo)
+                if keys in seen:
+                    return f"Tastenkürzel doppelt vergeben: {seen[keys]} und {name}"
+                seen[keys] = name
+        return None
+
     def _save(self) -> None:
         s = self._app.settings
 
+        hotkeys = {
+            "Blitzdiktat": self._hk_transcription.get().strip(),
+            "Blitzdiktat+": self._hk_text_improver.get().strip(),
+            "Blitzdiktat $%&!": self._hk_dampf.get().strip(),
+            "Blitzdiktat :)": self._hk_emoji.get().strip(),
+            "Protokoll": self._hk_protokoll.get().strip(),
+            "Notiz": self._hk_notiz.get().strip(),
+        }
+        problem = self._hotkey_problem(hotkeys)
+        if problem:                      # nichts speichern, Fenster bleibt offen
+            self._show_toast(f"⚠️  {problem}", error=True)
+            return
+
         s.language = self._lang_var.get()
 
-        s.hotkey_transcription = self._hk_transcription.get().strip()
-        s.hotkey_text_improver = self._hk_text_improver.get().strip()
-        s.hotkey_dampf_ablassen = self._hk_dampf.get().strip()
-        s.hotkey_emoji_text = self._hk_emoji.get().strip()
-        s.hotkey_protokoll = self._hk_protokoll.get().strip()
-        s.hotkey_notiz = self._hk_notiz.get().strip()
+        s.hotkey_transcription = hotkeys["Blitzdiktat"]
+        s.hotkey_text_improver = hotkeys["Blitzdiktat+"]
+        s.hotkey_dampf_ablassen = hotkeys["Blitzdiktat $%&!"]
+        s.hotkey_emoji_text = hotkeys["Blitzdiktat :)"]
+        s.hotkey_protokoll = hotkeys["Protokoll"]
+        s.hotkey_notiz = hotkeys["Notiz"]
 
         s.text_improvement.tone = self._tone_var.get()
         s.text_improvement.context = self._context_entry.get().strip()
@@ -901,14 +960,22 @@ class SettingsWindow(ctk.CTkToplevel):
         # Eigener KI-Server: getippte Adresse/Modell auch ohne Verbindungstest übernehmen –
         # aber nur, wenn "Erweitert" geöffnet wurde. Sonst überschrieben die beim Öffnen des
         # Fensters eingelesenen Werte das, was die automatische Einrichtung inzwischen gesetzt hat.
+        # Je Feld nur, wenn der Nutzer es seit der letzten Anzeige geändert hat.
         if self._adv_was_opened:
             from services import llm_service
-            s.llm_provider = self._provider_var.get()
-            s.custom_llm_base_url = (
+            shown_provider, shown_url, shown_model = self._ai_snapshot
+            provider = self._provider_var.get()
+            url = (
                 llm_service.normalize_base_url(self._custom_url_entry.get())
                 or llm_service.DEFAULT_CUSTOM_BASE_URL
             )
-            s.custom_llm_model = self._custom_model_var.get().strip()
+            model = self._custom_model_var.get().strip()
+            if provider != shown_provider:
+                s.llm_provider = provider
+            if url != shown_url:
+                s.custom_llm_base_url = url
+            if model != shown_model:
+                s.custom_llm_model = model
 
         # Kein Neustart nötig: save_settings() bindet die Hotkeys live neu,
         # alle übrigen Einstellungen werden beim nächsten Workflow-Start
@@ -919,15 +986,17 @@ class SettingsWindow(ctk.CTkToplevel):
         self._show_toast("Gespeichert ✓")
         self.after(1200, self.destroy)
 
-    def _show_toast(self, msg: str) -> None:
+    def _show_toast(self, msg: str, error: bool = False) -> None:
         toast = ctk.CTkLabel(
             self,
             text=msg,
-            fg_color=("#22C55E", "#166534"),
+            fg_color=("#EF4444", "#991B1B") if error else ("#22C55E", "#166534"),
+            text_color="#FFFFFF" if error else None,
             corner_radius=8,
             font=ctk.CTkFont(size=12),
+            wraplength=440,
             padx=12,
             pady=6,
         )
         toast.place(relx=0.5, rely=0.95, anchor="center")
-        self.after(2000, toast.destroy)
+        self.after(7000 if error else 2000, toast.destroy)

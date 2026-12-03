@@ -105,26 +105,37 @@ def _settings_path() -> str:
 
 # True, wenn settings.json beim Start nicht lesbar war (die App meldet das dem Nutzer).
 LOAD_PROBLEM = False
+# True, wenn die vorhandene settings.json weder gelesen noch beiseitegelegt werden konnte
+# (z. B. von einem anderen Programm gesperrt). Dann wird in dieser Sitzung nichts
+# gespeichert – sonst überschrieben Standardwerte die Einstellungen des Nutzers.
+SAVE_BLOCKED = False
 _SAVE_LOCK = threading.Lock()
 
 
 def _keep_broken_settings(path: str) -> None:
     """Hebt eine unlesbare settings.json auf, bevor sie mit Standardwerten überschrieben wird."""
-    global LOAD_PROBLEM
+    global LOAD_PROBLEM, SAVE_BLOCKED
     LOAD_PROBLEM = True
     try:
         os.replace(path, path + ".defekt")
     except OSError:
-        pass
+        SAVE_BLOCKED = True
 
 
 def _load_settings() -> AppSettings:
+    global LOAD_PROBLEM, SAVE_BLOCKED
     path = _settings_path()
     if not os.path.exists(path):
         return AppSettings()
     try:
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except OSError:
+            # Nicht lesbar heißt nicht defekt: Die Datei kann nur gerade gesperrt sein.
+            LOAD_PROBLEM = True
+            SAVE_BLOCKED = True
+            return AppSettings()
         if not isinstance(data, dict):
             raise ValueError("settings.json enthält kein Objekt")
         s = AppSettings()
@@ -215,6 +226,8 @@ def _save_settings(s: AppSettings) -> None:
     }
     # Erst vollständig in eine Nebendatei schreiben, dann ersetzen: Ein Absturz mitten im
     # Schreiben oder zwei Threads zugleich hinterlassen sonst eine halbe settings.json.
+    if SAVE_BLOCKED:
+        return
     path = _settings_path()
     with _SAVE_LOCK:
         try:
@@ -243,6 +256,10 @@ def _apply_local_ai_setup(s: AppSettings) -> bool:
             data = json.load(f)
         model = str(data.get("model", "")).strip()
         if not model:
+            return False
+        if s.llm_provider == "custom" and s.custom_llm_model.strip():
+            # Der Nutzer hat schon einen eigenen Server mit Modell eingerichtet (z. B. vor
+            # einem Update): seine Wahl bleibt, die Vorgabe des Setups wird nur verworfen.
             return False
         s.llm_provider = "custom"
         s.custom_llm_base_url = str(data.get("base_url", "")).strip() or s.custom_llm_base_url
@@ -544,7 +561,7 @@ class AppState:
             self.notification = message
             self._notify()
 
-        if local_ai_setup.needs_local_ai(self.settings) or force:
+        if (local_ai_setup.needs_local_ai(self.settings) or force) and not local_ai_setup.is_running():
             local_ai_setup.mark_starting()             # ab jetzt gesperrt, bis alles fertig ist
 
         def worker() -> None:
@@ -601,12 +618,14 @@ class AppState:
                 on_release=lambda: self._hotkey_release(wtype),
             )
 
+        # Bei gleichem Kürzel gilt die zuletzt gebundene Funktion. Die Notiz kam mit 2.2.0
+        # dazu und steht deshalb vorn: Wer ihr Kürzel schon anders belegt hatte, behält seins.
+        _bind(s.hotkey_notiz, WorkflowType.NOTIZ)
         _bind(s.hotkey_transcription, WorkflowType.TRANSCRIPTION)
         _bind(s.hotkey_text_improver, WorkflowType.TEXT_IMPROVER)
         _bind(s.hotkey_dampf_ablassen, WorkflowType.DAMPF_ABLASSEN)
         _bind(s.hotkey_emoji_text, WorkflowType.EMOJI_TEXT)
         _bind(s.hotkey_protokoll, WorkflowType.PROTOKOLL)
-        _bind(s.hotkey_notiz, WorkflowType.NOTIZ)
 
     def _hotkey_press(self, wtype: WorkflowType) -> None:
         # Zielfenster sofort erfassen (schneller Win32-Call), damit der

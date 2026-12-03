@@ -197,3 +197,94 @@ def test_korrektur_greift_vor_und_nach_der_verarbeitung(monkeypatch, tmp_path):
     wf._run()
     assert seen == ["Hier ist Thorben."]                          # die KI sieht schon den richtigen Namen
     assert out == ["Hier ist Thorben. Gruß, Thorben"]
+
+
+# ── Nachprüfung 2026-12-03: das Vokabular darf richtigen Text nicht verfälschen ──
+
+def test_schon_richtige_form_bleibt_bei_ersetzung_auf_s():
+    vocab("Karsten -> Karstens")
+    assert v.apply("Firma Karsten baut") == "Firma Karstens baut"
+    assert v.apply("Firma Karstens baut") == "Firma Karstens baut"
+
+
+def test_genitiv_regel_gilt_nicht_fuer_kurze_ersetzungen():
+    vocab("Han -> Hahn", "wa -> WhatsApp")
+    assert v.apply("Hans kommt. Was ist das?") == "Hans kommt. Was ist das?"
+
+
+@pytest.mark.parametrize("zeile, text, erwartet", [
+    ("Dr -> Dr.", "Herr Dr Meier", "Herr Dr. Meier"),
+    ("Dr -> Dr.", "Herr Dr. Meier", "Herr Dr. Meier"),
+    ("Meier -> Thorben Meier", "Gruß Meier", "Gruß Thorben Meier"),
+    ("KI Server -> KI-Server Karstens", "der KI Server läuft", "der KI-Server Karstens läuft"),
+])
+def test_zweimal_anwenden_aendert_nichts_mehr(zeile, text, erwartet):
+    """Die Workflows wenden das Vokabular vor und nach der Text-KI an."""
+    vocab(zeile)
+    einmal = v.apply(text)
+    assert einmal == erwartet
+    assert v.apply(einmal) == erwartet
+
+
+def test_selbst_gelerntes_schreibt_den_text_nicht_um():
+    """Die App lernt auch falsch Erkanntes. Das darf richtig Erkanntes nicht verfälschen."""
+    v.add_terms(["Torben", "Meyer", "Lokale KI"])
+    assert v.apply("Hier ist Thorben Meier mit der lokalen KI.") == "Hier ist Thorben Meier mit der lokalen KI."
+    assert "Torben" in v.prompt_terms(v.get_learned_terms())      # Hinweis bleibt es
+
+
+def test_altes_vokabular_ohne_merkdatei_gilt_als_unbestaetigt():
+    v._write(v._vocab_path(), ["Torben"])                          # Stand aus 2.1.x
+    assert v.apply("Hier ist Thorben.") == "Hier ist Thorben."
+
+
+def test_speichern_bestaetigt_die_liste():
+    v.add_terms(["Thorben"])
+    assert v.apply("Hier ist Torben.") == "Hier ist Torben."
+    v.save_user_list(v.user_lines())
+    assert v.apply("Hier ist Torben.") == "Hier ist Thorben."
+    v.add_terms(["Petersen"])                                      # neu Gelerntes ist wieder unbestätigt
+    assert v.apply("Herr Thorben und Herr Petersen") == "Herr Thorben und Herr Petersen"
+    assert v.get_auto_terms() == {"petersen"}
+
+
+def test_mehrteilige_begriffe_lassen_gross_klein_und_zeilen_in_ruhe():
+    vocab("künstliche Intelligenz", "Lokale KI", "Thorben Meier", "Online-KI")
+    assert v.apply("Künstliche Intelligenz ist nützlich.") == "Künstliche Intelligenz ist nützlich."
+    assert v.apply("Wir nutzen die lokale KI.") == "Wir nutzen die lokale KI."
+    assert v.apply("Grüße Thorben\nMeier GmbH") == "Grüße Thorben\nMeier GmbH"
+    assert v.apply("die Online KI") == "die Online-KI"             # die Trennung wird weiter angeglichen
+
+
+def test_adressen_bleiben_unberuehrt():
+    vocab("Torben -> Thorben", "E-Mail")
+    assert v.apply("Mail an torben.meyer@firma.de, www.torben.de, email@firma.de") == \
+        "Mail an torben.meyer@firma.de, www.torben.de, email@firma.de"
+    assert v.apply("Torben. Und Torben?") == "Thorben. Und Thorben?"
+
+
+@pytest.mark.parametrize("zeile, text, erwartet", [
+    ("k8s -> Kubernetes", "Wir nutzen k8s im Cluster", "Wir nutzen Kubernetes im Cluster"),
+    ("z.B. -> zum Beispiel", "Das ist z.B. so", "Das ist zum Beispiel so"),
+    ("geht's -> geht es", "Wie geht's dir", "Wie geht es dir"),
+])
+def test_ersetzungen_mit_ziffern_und_zeichen_wirken(zeile, text, erwartet):
+    vocab(zeile)
+    assert v.apply(text) == erwartet
+
+
+def test_c_und_k_nur_vor_dunklen_vokalen():
+    vocab("Celle", "Karstens")
+    assert v.apply("Die Kelle liegt bei Carstens.") == "Die Kelle liegt bei Karstens."
+
+
+def test_geloeschte_kurze_variante_wird_keine_korrektur():
+    v._write(v._vocab_path(), ["Tor", "Thor", "Roth", "Rot"])
+    v.save_user_list(["Thor", "Roth"])
+    assert v.get_corrections() == {}
+    assert v.apply("Das Tor ist rot.") == "Das Tor ist rot."
+
+
+def test_mehr_als_die_hoechstzahl_wird_ehrlich_gemeldet():
+    count, _ = v.save_user_list([f"Begriff{i:03d}" for i in range(v.MAX_TERMS + 50)])
+    assert count == v.MAX_TERMS == len(v.get_learned_terms())

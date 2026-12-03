@@ -41,7 +41,10 @@ MinVersion=10.0
 ; keine Administrator-Abfrage nötig und keine Auswahl für den Anwender.
 PrivilegesRequired=lowest
 
-; --- Ablauf: keine Fragen. Nur der Fortschrittsbalken, danach startet Blitzdiktat.
+; --- Ablauf: keine Auswahl. Eine Seite "Bereit zur Installation" (sagt, was geladen
+; wird und welche Bedingungen gelten), ein Klick auf "Installieren", Fortschrittsbalken,
+; danach startet Blitzdiktat. Die Seite lässt sich nicht abschalten: Inno Setup zeigt
+; sie trotz DisableReadyPage, wenn davor keine andere Seite zu sehen war.
 WizardStyle=modern
 ShowLanguageDialog=no
 DisableWelcomePage=yes
@@ -58,6 +61,10 @@ VersionInfoDescription={#AppName} – KI-gestützte Spracheingabe für Windows
 
 [Languages]
 Name: "german";  MessagesFile: "compiler:Languages\German.isl"
+
+[Messages]
+; Es gibt keine Seite davor, also auch kein "Zurück".
+german.ReadyLabel2a=Klicken Sie auf "Installieren", um mit der Installation zu beginnen.
 
 ; Die Aufgabe "localai" (lokale KI) steht in installer_lokale_ki.iss. Die
 ; Aufgabenseite wird übersprungen (siehe ShouldSkipPage); es gelten die Vorgaben.
@@ -82,9 +89,10 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; \
     ValueData: """{app}\{#AppExeName}"""; \
     Flags: uninsdeletevalue; Check: IsFreshInstall
 
-[Run]
-; Blitzdiktat startet nach der Installation von selbst (nicht bei /SILENT).
-Filename: "{app}\{#AppExeName}"; Flags: nowait skipifsilent
+; Kein [Run]-Eintrag für den Start von Blitzdiktat: [Run] läuft VOR ssPostInstall, also
+; bevor LM Studio installiert und die Vorgabe für die lokale KI abgelegt ist. Die App
+; startete dann ohne lokale KI. Gestartet wird sie deshalb am Ende von CurStepChanged
+; in installer_lokale_ki.iss (StartApp, nicht bei /SILENT).
 
 [UninstallRun]
 ; Laufende Instanz vor Deinstallation beenden
@@ -116,6 +124,15 @@ end;
 function ShouldSkipPage(PageID: Integer): Boolean;
 begin
   Result := (PageID = wpSelectTasks);
+end;
+
+// ── Seite "Bereit zur Installation": sagen, was gleich passiert ─────────────
+function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo,
+  MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String): String;
+begin
+  Result := 'Blitzdiktat {#AppVersion} wird für Ihr Benutzerkonto installiert' + NewLine +
+            'und startet danach von selbst.' + NewLine + NewLine +
+            LocalAiReadyText(Space, NewLine);
 end;
 
 // ── Prüft ob eine ältere Version läuft und warnt den Nutzer ─────────────────
@@ -156,7 +173,7 @@ begin
         'Pfade:' + #13#10 +
         RoamingPath + #13#10 +
         LocalPath,
-        mbConfirmation, MB_YESNO
+        mbConfirmation, MB_YESNO or MB_DEFBUTTON2   // Vorgabe "Nein": Enter löscht nichts
       );
       if Answer = IDYES then
       begin

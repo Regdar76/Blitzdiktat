@@ -342,6 +342,7 @@ class NotizWindow(ctk.CTkToplevel):
         if not source.strip():
             self._say("Erst Text diktieren oder einfügen.", _AMBER, 4000)
             return
+        before = self.get_text()         # Stand, auf den sich das Ergebnis bezieht
 
         coro_factory = self._coroutine_for(kind, source)
         self._set_busy(True, TRANSFORMS[kind][1])
@@ -367,7 +368,7 @@ class NotizWindow(ctk.CTkToplevel):
             if "error" in result:
                 self._say("⚠️  " + friendly_message(result["error"]).split("\n")[0][:140], _RED)
                 return
-            self._apply_result(result["text"], sel)
+            self._apply_result(result["text"], sel, before)
 
         threading.Thread(target=work, daemon=True).start()
         self.after(150, poll)
@@ -380,14 +381,24 @@ class NotizWindow(ctk.CTkToplevel):
             return lambda: llm_service.dampf_ablassen(text, getattr(s.dampf_ablassen, "system_prompt", "") or "")
         return lambda: llm_service.add_emojis(text, getattr(s.emoji_text, "emoji_density", "mittel"))
 
-    def _apply_result(self, text: str, sel: tuple[str, str] | None) -> None:
+    def _apply_result(self, text: str, sel: tuple[str, str] | None, before: str | None = None) -> None:
+        """Setzt das Ergebnis ein. Kam während der Überarbeitung Text dazu (diktiert oder
+        getippt), bleibt er erhalten: Angehängtes steht danach hinter dem Ergebnis; wurde
+        der Text an anderer Stelle geändert, wird nichts ersetzt."""
+        now = self.get_text()
+        added = ""
+        if before is not None and now != before:
+            if not now.startswith(before):
+                self._say("⚠️  Der Text wurde inzwischen geändert – das Ergebnis wurde nicht übernommen.", _AMBER)
+                return
+            added = now[len(before):]
         self._remember()
         if sel:
             self._text.delete(*sel)
             self._text.insert(sel[0], text)
         else:
             self._text.delete("1.0", "end")
-            self._text.insert("1.0", text)
+            self._text.insert("1.0", text + added)
         self._schedule_save()
         self.refresh()
         self._say("✅  Fertig. Mit ↶ lässt sich die Änderung zurücknehmen.", _GREEN, 6000)

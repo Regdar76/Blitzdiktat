@@ -126,8 +126,9 @@ def rate(hw: Hardware, model: LocalModel) -> Rating:
     if on_gpu:
         tps = model.cpu_tps * _GPU_SPEEDUP
     else:
-        # Mehr Prozessor-Threads → schneller; Referenzrechner hat etwa 16.
-        factor = min(1.5, max(0.4, (hw.cpu_threads or 8) / 16))
+        # Weniger Prozessor-Threads als der Referenzrechner (16) → langsamer. Mehr Threads
+        # machen ein Sprachmodell kaum schneller (der Speicher bremst), also kein Bonus.
+        factor = min(1.0, max(0.4, (hw.cpu_threads or 8) / 16))
         tps = model.cpu_tps * factor
     dictation, protocol = estimate_seconds(tps)
     reason = ""
@@ -192,16 +193,24 @@ def format_duration(seconds: float) -> str:
     return f"{seconds / 60:.1f} min".replace(".", ",")
 
 
-def choose(hw: Hardware, server_models: list[str]) -> tuple[LocalModel | None, LocalModel | None]:
-    """(Zielmodell, Zwischenlösung) für die automatische Einrichtung.
+def choose(hw: Hardware, server_models: list[str]) -> tuple[LocalModel | None, bool]:
+    """(Modell, muss erst geladen werden) für die automatische Einrichtung.
 
-    Ziel ist das für diesen Rechner empfohlene Modell. Fehlt es noch, bleibt als
-    Zwischenlösung das beste bereits installierte Modell, das auf dem Rechner läuft
-    (None, wenn keines installiert ist oder das Ziel schon da ist).
+    Die Automatik holt von sich aus nie ein größeres Modell – das kostet Gigabytes und
+    Wartezeit, und die Schätzung der Geschwindigkeit ist grob. Ist schon ein Modell aus
+    dem Katalog installiert, nimmt sie davon das beste, das auf diesem Rechner läuft.
+    Ist keines da, lädt sie das Standardmodell (das erste im Katalog), sofern der Rechner
+    es schafft. Größere Modelle gibt es auf Wunsch in den Einstellungen.
+
+    (None, False) = dieser Rechner schafft keines der vorhandenen bzw. das Standardmodell nicht.
     """
-    target, ratings = recommend(hw)
-    if target is None or is_installed(target, server_models):
-        return target, None
+    ratings = [rate(hw, m) for m in CATALOG]
     installed = [(r.model, r.fits, r.est_dictation_s, r.est_protocol_s)
                  for r in ratings if is_installed(r.model, server_models)]
-    return target, _best(installed)
+    best = _best(installed)
+    if best is not None:
+        return best, False
+    if installed:                       # etwas ist da, aber nichts davon läuft hier
+        return None, False
+    standard = ratings[0]
+    return (standard.model, True) if standard.fits else (None, False)

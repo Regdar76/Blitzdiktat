@@ -119,11 +119,23 @@ def find_lms() -> str | None:
     return None
 
 
+# Ordner und Programmdatei, unter denen LM Studio installiert sein kann. "Bionic" ist eine
+# Ausgabe desselben Herstellers mit eigenem Namen – wer sie hat, hat LM Studio. (Das Setup
+# kennt dieselbe Liste: LMStudioInstalled in installer_lokale_ki.iss.)
+_APP_LOCATIONS = (
+    ("LM Studio", "LM Studio.exe"),
+    ("LM-Studio", "LM Studio.exe"),
+    ("LMStudio", "LM Studio.exe"),
+    ("Bionic", "Bionic.exe"),
+    ("*", "LM Studio.exe"),
+)
+
+
 def find_app() -> str | None:
     """Sucht das Programm "LM Studio" selbst (für den Notfall-Start)."""
     for base in _program_dirs():
-        for pattern in ("LM Studio", "LM-Studio", "LMStudio", "*"):
-            for path in sorted(glob.glob(os.path.join(base, pattern, "LM Studio.exe"))):
+        for folder, exe in _APP_LOCATIONS:
+            for path in sorted(glob.glob(os.path.join(base, folder, exe))):
                 return path
     return None
 

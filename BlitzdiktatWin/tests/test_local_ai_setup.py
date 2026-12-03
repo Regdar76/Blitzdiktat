@@ -103,6 +103,14 @@ def test_fremder_server_wird_nie_eingerichtet(world):
     assert not las.needs_local_ai(settings(custom_llm_base_url="https://ki.firma.example/v1"))
 
 
+def test_anderes_programm_auf_diesem_rechner_wird_nie_eingerichtet(world):
+    """Ollama, llama-server …: Dort wird kein LM Studio installiert und nichts umgestellt."""
+    assert not las.needs_local_ai(settings(custom_llm_base_url="http://localhost:11434/v1"))
+    world.lm_studio = False
+    run(settings(custom_llm_base_url="http://localhost:11434/v1", custom_llm_model="llama3.2:3b"))
+    assert world.calls == [] and las.status.state == las.NOT_NEEDED
+
+
 def test_lokale_ki_gewaehlt_dann_ja(world):
     assert las.needs_local_ai(settings())
 
@@ -131,13 +139,33 @@ def test_alles_bereit_nichts_zu_tun(world):
     assert world.loaded == ["google/gemma-4-e4b"]
 
 
-def test_fehlendes_zielmodell_wird_geladen_bis_dahin_arbeitet_das_vorhandene(world):
-    s = settings()                                                # nutzt E2B, Ziel für GPU ist E4B
+def test_die_automatik_laedt_von_sich_aus_kein_groesseres_modell(world):
+    """Auch wenn die Grafikkarte mehr könnte: Das eingestellte Modell ist da, dabei bleibt es."""
+    s = settings()                                                # nutzt E2B, die Karte schaffte E4B
     saved, notes = run(s)
-    assert world.calls == ["server", "download google/gemma-4-e4b"]
+    assert world.calls == ["server"]
+    assert s.custom_llm_model == "google/gemma-4-e2b" and las.status.state == las.READY
+    assert saved == [] and notes == [] and world.loaded == ["google/gemma-4-e2b"]
+
+
+def test_eingestelltes_modell_fehlt_dann_das_beste_vorhandene_ohne_download(world):
+    world.models = ["google/gemma-4-e4b", "google/gemma-4-e2b"]
+    s = settings(custom_llm_model="qwen/qwen3.5-9b")              # nicht (mehr) installiert
+    run(s)
     assert s.custom_llm_model == "google/gemma-4-e4b" and las.status.state == las.READY
-    assert notes == ["Lokale KI ist bereit: Gemma 4 E4B"]
-    assert world.loaded[0] == "google/gemma-4-e2b" and world.loaded[-1] == "google/gemma-4-e4b"
+    assert not [c for c in world.calls if c.startswith("download")]
+
+
+def test_leere_modellliste_direkt_nach_dem_start_wird_abgewartet(world, monkeypatch):
+    """LM Studio meldet nach dem ersten Start kurz keine Modelle, obwohl sie auf der Platte liegen."""
+    answers = [[], [], ["google/gemma-4-e2b"]]
+    monkeypatch.setattr(llm_service, "list_models", lambda *a, **k: answers.pop(0) if len(answers) > 1 else answers[0])
+    monkeypatch.setattr(las, "_model_files_on_disk", lambda: True)
+    monkeypatch.setattr(las.time, "sleep", lambda s: None)
+    s = settings(custom_llm_model="gemma-4-e2b-it")
+    run(s)
+    assert not [c for c in world.calls if c.startswith("download")]
+    assert s.custom_llm_model == "google/gemma-4-e2b" and las.status.state == las.READY
 
 
 def test_ohne_grafikkarte_bleibt_das_kleine_modell(world):
@@ -180,14 +208,6 @@ def test_server_startet_nicht(world):
     assert las.status.state == las.FAILED and "kaputt" in las.status.message and len(notes) == 1
 
 
-def test_download_scheitert_vorhandenes_modell_laeuft_weiter(world):
-    world.download_ok = False
-    s = settings()
-    saved, notes = run(s)
-    assert las.status.state == las.READY and "gescheitert" in las.status.message
-    assert s.custom_llm_model == "google/gemma-4-e2b" and notes == []
-
-
 def test_download_scheitert_ohne_vorhandenes_modell_ist_ein_fehler(world):
     world.download_ok = False
     world.models = []
@@ -205,11 +225,11 @@ def test_erstes_modell_wird_geladen_und_aktiviert(world):
     assert saved and notes == ["Lokale KI ist bereit: Gemma 4 E2B"]
 
 
-def test_zu_wenig_speicherplatz_beim_ziel_behaelt_das_vorhandene(world):
+def test_zu_wenig_speicherplatz_fuer_das_erste_modell(world):
     world.free_gb = 2
-    s = settings()
-    saved, notes = run(s)
-    assert las.status.state == las.READY and "Speicherplatz" in las.status.message
+    world.models = []
+    saved, notes = run(settings(custom_llm_model=""))
+    assert las.status.state == las.FAILED and "Speicherplatz" in las.status.message
     assert not [c for c in world.calls if c.startswith("download")]
 
 
@@ -222,8 +242,11 @@ def test_zu_schwacher_rechner_ohne_modell(world):
 
 def test_zu_schwacher_rechner_mit_vorhandenem_modell_nutzt_es(world):
     world.hw = WEAK
-    saved, notes = run(settings())
+    s = settings(llm_provider="openai", custom_llm_model="")
+    las.remember_ownership()
+    saved, notes = run(s)
     assert las.status.state == las.READY and "knapp" in las.status.message
+    assert s.custom_llm_model == "google/gemma-4-e2b"
 
 
 def test_eigenes_modell_des_nutzers_wird_nicht_angefasst(world):
@@ -264,11 +287,12 @@ def test_zweiter_aufruf_waehrend_der_einrichtung_wird_ignoriert(world, monkeypat
         return True, "ok"
 
     monkeypatch.setattr(local_benchmark, "download", slow_download)
-    t = threading.Thread(target=run, args=(settings(),))
+    world.models = []                                             # nichts installiert → Download
+    t = threading.Thread(target=run, args=(settings(custom_llm_model=""),))
     t.start()
     assert gate.wait(5)
     saved, notes = run(settings())                                # sofort zurück
-    assert las.is_working()
+    assert las.is_working() and las.is_running()
     release.set()
     t.join(5)
     assert las.status.state == las.READY
@@ -276,7 +300,7 @@ def test_zweiter_aufruf_waehrend_der_einrichtung_wird_ignoriert(world, monkeypat
 
 def test_ohne_den_nutzer_keine_ausnahme_nach_aussen(world, monkeypatch):
     monkeypatch.setattr(hardware_probe, "detect", lambda: (_ for _ in ()).throw(RuntimeError("kaputt")))
-    run(settings())
+    run(settings(custom_llm_model=""))
     assert las.status.state == las.FAILED and "Unerwarteter Fehler" in las.status.message
 
 
@@ -397,7 +421,8 @@ def test_installation_bricht_bei_zu_wenig_platz_ab(world, monkeypatch):
 def test_fortschritt_wird_im_status_gemeldet(world, monkeypatch):
     seen: list[tuple[str, float | None]] = []
     las.subscribe(lambda st: seen.append((st.message, st.progress)))
-    monkeypatch.setattr(las, "_partial_bytes", lambda: int(3 * 1024 ** 3))
+    monkeypatch.setattr(las, "_partial_bytes", lambda: int(2.2 * 1024 ** 3))
+    world.models = []                                             # nichts installiert → Download
 
     def slow_download(model, url, progress):
         import time
@@ -407,11 +432,11 @@ def test_fortschritt_wird_im_status_gemeldet(world, monkeypatch):
 
     monkeypatch.setattr(local_benchmark, "download", slow_download)
     try:
-        run(settings())
+        run(settings(custom_llm_model=""))
     finally:
         las._listeners.clear()
-    downloads = [(m, p) for m, p in seen if m.startswith("Lade Gemma 4 E4B")]
-    assert downloads and downloads[0][1] == pytest.approx(0.5, abs=0.05)      # 3 von 6 GB
+    downloads = [(m, p) for m, p in seen if m.startswith("Lade Gemma 4 E2B") and p is not None]
+    assert downloads and downloads[0][1] == pytest.approx(0.5, abs=0.05)      # 2,2 von 4,4 GB
     assert las.status.progress is None                            # fertig: kein Balken mehr
 
 

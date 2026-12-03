@@ -17,6 +17,7 @@ _ERROR_ALREADY_EXISTS = 183
 _WAIT_OBJECT_0 = 0
 
 _handles: list[int] = []          # offen halten, solange das Programm läuft
+_events: dict[str, int] = {}      # "Fenster zeigen"-Ereignis der ersten Instanz, je Name
 
 
 def _kernel32():
@@ -33,33 +34,48 @@ def _kernel32():
 
 def acquire(mutex_name: str = _MUTEX_NAME, event_name: str = _EVENT_NAME) -> bool:
     """True = wir sind die einzige Instanz. False = es läuft schon eine; sie wurde gebeten,
-    ihr Fenster zu zeigen."""
+    ihr Fenster zu zeigen.
+
+    Die erste Instanz legt das Ereignis "Fenster zeigen" sofort an – nicht erst, wenn ihr
+    Fenster steht. Ein Zweitstart in den ersten Sekunden (Autostart plus Klick im
+    Startmenü) bleibt so gemerkt und wird nachgeholt, sobald jemand darauf wartet.
+    """
     try:
         k = _kernel32()
         mutex = k.CreateMutexW(None, False, mutex_name)
-        already = ctypes.get_last_error() == _ERROR_ALREADY_EXISTS
-        if mutex and not already:
+        error = ctypes.get_last_error()
+        if mutex and error == _ERROR_ALREADY_EXISTS:
+            event = k.CreateEventW(None, False, False, event_name)
+            if event:
+                k.SetEvent(event)
+                k.CloseHandle(event)
+            k.CloseHandle(mutex)
+            return False
+        # Erste Instanz – oder der Mutex ließ sich gar nicht anlegen: dann starten,
+        # statt den Nutzer auszusperren.
+        if mutex:
             _handles.append(mutex)
-            return True
         event = k.CreateEventW(None, False, False, event_name)
         if event:
-            k.SetEvent(event)
-            k.CloseHandle(event)
-        if mutex:
-            k.CloseHandle(mutex)
-        return False
+            _handles.append(event)
+            _events[event_name] = event
+        return True
     except Exception:
         return True               # im Zweifel starten statt den Nutzer auszusperren
 
 
 def on_second_start(callback: Callable[[], None], event_name: str = _EVENT_NAME) -> None:
-    """Ruft ``callback`` auf, sobald jemand Blitzdiktat ein zweites Mal startet."""
+    """Ruft ``callback`` auf, sobald jemand Blitzdiktat ein zweites Mal startet –
+    auch für einen Zweitstart, der schon vor diesem Aufruf kam."""
     try:
         k = _kernel32()
-        event = k.CreateEventW(None, False, False, event_name)
+        event = _events.get(event_name)
         if not event:
-            return
-        _handles.append(event)
+            event = k.CreateEventW(None, False, False, event_name)
+            if not event:
+                return
+            _handles.append(event)
+            _events[event_name] = event
     except Exception:
         return
 

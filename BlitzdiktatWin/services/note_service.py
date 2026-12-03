@@ -27,23 +27,28 @@ def draft_path() -> str:
 
 
 def load_draft() -> str:
+    """Liest den Entwurf. Ein beschädigter Entwurf (halbes Zeichen am Ende) darf das
+    Notiz-Fenster nicht unbrauchbar machen – was lesbar ist, wird übernommen."""
     try:
-        with open(draft_path(), "r", encoding="utf-8") as f:
+        with open(draft_path(), "r", encoding="utf-8", errors="replace") as f:
             return f.read()
-    except OSError:
+    except (OSError, ValueError):
         return ""
 
 
 def save_draft(text: str) -> None:
-    """Sichert den Entwurf; ein leerer Text löscht ihn."""
+    """Sichert den Entwurf; ein leerer Text löscht ihn. Erst vollständig in eine
+    Nebendatei, dann ersetzen – scheitert das Schreiben, bleibt der alte Entwurf."""
     path = draft_path()
     try:
         if text.strip():
-            with open(path, "w", encoding="utf-8") as f:
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8", errors="replace") as f:
                 f.write(text)
+            os.replace(tmp, path)
         elif os.path.exists(path):
             os.remove(path)
-    except OSError:
+    except (OSError, ValueError):
         pass
 
 

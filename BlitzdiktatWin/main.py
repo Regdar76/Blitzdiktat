@@ -5,6 +5,7 @@ Run with:  python main.py
 Or via:    run.bat
 """
 
+import os
 import threading
 import time
 
@@ -62,8 +63,15 @@ def main() -> None:
     main_window = MainWindow(app_state)
     single_instance.on_second_start(main_window.show)
     import app_state as app_state_module
-    if app_state_module.LOAD_PROBLEM:
-        app_state.notification = (
+    load_message = None
+    if app_state_module.SAVE_BLOCKED:
+        load_message = (
+            "Die Einstellungen ließen sich nicht lesen (Datei gesperrt?). Blitzdiktat läuft "
+            "mit Standardwerten und speichert in dieser Sitzung keine Einstellungen – "
+            "bitte Blitzdiktat neu starten."
+        )
+    elif app_state_module.LOAD_PROBLEM:
+        load_message = (
             "Die Einstellungen waren beschädigt und wurden zurückgesetzt. "
             "Die alte Datei liegt als settings.json.defekt im Blitzdiktat-Ordner."
         )
@@ -79,6 +87,10 @@ def main() -> None:
     tray_thread = threading.Thread(target=tray.run, daemon=True)
     tray_thread.start()
 
+    if load_message:
+        app_state.notification = load_message
+        app_state._notify()          # sofort melden, nicht erst beim nächsten Ereignis
+
     app_state.bind_hotkeys()
 
     is_new_version = app_state.settings.last_seen_version != __version__
@@ -92,6 +104,9 @@ def main() -> None:
 
     app_state.hotkey_service.stop()
     tray.stop()
+    # Hart beenden: Ein noch laufender Modell-Download hielte den Prozess sonst unsichtbar
+    # am Leben – samt der Sperre "läuft schon", und jeder Neustart endete still.
+    os._exit(0)
 
 
 if __name__ == "__main__":

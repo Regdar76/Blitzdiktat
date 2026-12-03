@@ -54,6 +54,10 @@
 #endif
 ; Muss für den nicht erhöhten Benutzer lesbar sein ({tmp} ist es nicht).
 #define LMSetupDir   "{app}\Setup-Dateien"
+; Freier Platz, ab dem die lokale KI mit eingerichtet wird. Der Höchststand liegt bei
+; rund 10 GB: Downloads im Temp-Ordner (4,1), deren Kopien (4,1) und Blitzdiktat selbst
+; (1,8) liegen kurz nebeneinander, danach kommt LM Studio (2,2) hinzu.
+#define LocalAiMinFreeGB "13"
 
 [Tasks]
 Name: "localai"; \
@@ -82,6 +86,8 @@ var
   // Dann gehört er dem Anwender und wird nie gelöscht – auch wenn das Programm
   // an einem unüblichen Ort lag und deshalb als "nicht installiert" erkannt wurde.
   LMStudioDataPreExisting: Boolean;
+  // Die lokale KI wurde abgewählt, weil zu wenig Platz frei ist.
+  LocalAiNoSpace: Boolean;
 
 // ── Ist LM Studio schon installiert? ────────────────────────────────────────
 function LMStudioInstalled(): Boolean;
@@ -130,10 +136,11 @@ begin
   GemmaPreExisting := GemmaModelPresent();
   LMStudioDataPreExisting := DirExists(ExpandConstant('{%USERPROFILE}\.lmstudio'));
   if GetSpaceOnDisk64(ExpandConstant('{%USERPROFILE}'), FreeBytes, TotalBytes) then
-    if FreeBytes < Int64(10) * 1073741824 then
+    if FreeBytes < Int64({#LocalAiMinFreeGB}) * 1073741824 then
     begin
       WizardSelectTasks('!localai');
-      Log('Lokale KI: weniger als 10 GB frei, wird übersprungen.');
+      LocalAiNoSpace := True;
+      Log('Lokale KI: weniger als {#LocalAiMinFreeGB} GB frei, wird übersprungen.');
     end;
 end;
 
@@ -175,6 +182,48 @@ begin
     DownloadLocalAi();
 end;
 
+// ── Text für die Seite "Bereit zur Installation" ────────────────────────────
+// Die Aufgabenseite ist übersprungen; hier steht deshalb, was geladen wird und
+// welche Bedingungen dafür gelten. Kurze Zeilen: das Feld bricht nicht um.
+function LocalAiReadyText(Space, NewLine: String): String;
+var
+  LM, Gemma: Boolean;
+begin
+  Result := 'Lokale KI – Textverarbeitung ohne Internet und ohne OpenAI-Schlüssel:' + NewLine;
+  if not WizardIsTaskSelected('localai') then
+  begin
+    if LocalAiNoSpace then
+      Result := Result + Space + 'Wird nicht eingerichtet: es sind weniger als {#LocalAiMinFreeGB} GB frei.' + NewLine +
+                Space + 'Das lässt sich später in den Einstellungen von Blitzdiktat nachholen.'
+    else
+      Result := Result + Space + 'Wird von diesem Setup nicht verändert.';
+    exit;
+  end;
+  LM := NeedLMStudio();
+  Gemma := NeedGemma();
+  if LM and Gemma then
+    Result := Result + Space + 'LM Studio (0,7 GB) und das Sprachmodell Gemma 4 E2B (3,4 GB) werden' + NewLine +
+              Space + 'heruntergeladen und eingerichtet – zusammen ca. 4,1 GB.'
+  else if LM then
+    Result := Result + Space + 'LM Studio wird heruntergeladen (ca. 0,7 GB) und eingerichtet.' + NewLine +
+              Space + 'Das Sprachmodell Gemma 4 E2B ist schon vorhanden.'
+  else if Gemma then
+    Result := Result + Space + 'Das Sprachmodell Gemma 4 E2B wird heruntergeladen (ca. 3,4 GB).' + NewLine +
+              Space + 'LM Studio ist schon installiert.'
+  else
+    Result := Result + Space + 'LM Studio und das Sprachmodell Gemma 4 E2B sind schon vorhanden.' + NewLine +
+              Space + 'Es wird nichts heruntergeladen.';
+  if LM then
+    Result := Result + NewLine + NewLine + Space +
+              'Für LM Studio gelten die Bedingungen des Herstellers: lmstudio.ai/terms';
+  if Gemma then
+  begin
+    if not LM then
+      Result := Result + NewLine;
+    Result := Result + NewLine + Space + 'Für Gemma gilt die Lizenz Apache 2.0.';
+  end;
+end;
+
 // ── Was gehört Blitzdiktat? (Merkdatei neben der Vorgabe) ───────────────────
 function OwnershipFile(): String;
 begin
@@ -196,14 +245,21 @@ end;
 
 // Merkt sich, was dieses Setup installiert hat. Ein früheres "true" bleibt
 // erhalten (bei Updates ist LM Studio dann schon da, gehört aber weiter uns).
+// "Installiert" heißt: vorher nicht da UND jetzt da. Scheiterte der Download, gehört
+// uns nichts – sonst entfernte die Deinstallation später ein LM Studio, das der
+// Anwender inzwischen selbst installiert hat.
 procedure RememberOwnership();
+var
+  OwnLM, OwnGemma: Boolean;
 begin
+  OwnLM := (not LMStudioPreExisting) and LMStudioInstalled();
+  OwnGemma := (not GemmaPreExisting) and GemmaModelPresent();
   ForceDirectories(ExpandConstant('{#MarkerDir}'));
   SaveStringToFile(OwnershipFile(),
-    '{"lmstudio": ' + BoolText(Owns('lmstudio') or (not LMStudioPreExisting)) +
-    ', "gemma": ' + BoolText(Owns('gemma') or (not GemmaPreExisting)) +
+    '{"lmstudio": ' + BoolText(Owns('lmstudio') or OwnLM) +
+    ', "gemma": ' + BoolText(Owns('gemma') or OwnGemma) +
     ', "lmstudio_data": ' + BoolText(Owns('lmstudio_data')
-        or ((not LMStudioPreExisting) and (not LMStudioDataPreExisting))) + '}',
+        or (OwnLM and (not LMStudioDataPreExisting))) + '}',
     False);
 end;
 
@@ -211,11 +267,29 @@ end;
 procedure RemoveLocalAi();
 var
   ResultCode: Integer;
-  AppDir, Uninstaller, GemmaDir: String;
+  AppDir, Uninstaller, GemmaDir, Question: String;
   OwnsData: Boolean;
 begin
   OwnsData := Owns('lmstudio_data');
   GemmaDir := ExpandConstant('{%USERPROFILE}\.lmstudio\models\lmstudio-community\gemma-4-E2B-it-GGUF');
+  // Nie ungefragt: Der Anwender kann LM Studio inzwischen selbst nutzen (eigene Modelle,
+  // Chats). Vorgabe und stille Deinstallation: behalten.
+  if Owns('lmstudio') then
+  begin
+    if OwnsData then
+      Question := 'Blitzdiktat hat LM Studio (lokale KI) mit installiert.' + #13#10#13#10 +
+                  'Soll LM Studio samt allen Sprachmodellen und Chats ebenfalls entfernt werden?'
+    else
+      Question := 'Blitzdiktat hat LM Studio (lokale KI) mit installiert.' + #13#10#13#10 +
+                  'Soll LM Studio ebenfalls entfernt werden? Sprachmodelle und Chats, die schon ' +
+                  'vorher da waren, bleiben erhalten.';
+    if UninstallSilent() or (SuppressibleMsgBox(Question, mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) <> IDYES) then
+    begin
+      Log('Lokale KI: LM Studio bleibt auf Wunsch installiert.');
+      DeleteFile(OwnershipFile());
+      exit;
+    end;
+  end;
   if Owns('lmstudio') then
   begin
     Exec('taskkill.exe', '/f /im "LM Studio.exe"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
@@ -303,8 +377,34 @@ begin
     Log('Lokale KI: LM Studio oder das Modell fehlt - nicht eingerichtet.');
 end;
 
+#ifdef AppExeName
+// ── Blitzdiktat starten (nur im echten Setup, nicht im Installer-Test) ──────
+// Bewusst kein [Run]-Eintrag: der liefe vor ssPostInstall, also bevor LM Studio
+// installiert und die Vorgabe abgelegt ist.
+procedure StartApp();
+var
+  ResultCode: Integer;
+begin
+  if WizardSilent() then
+    exit;
+  if ExecAsOriginalUser(ExpandConstant('{app}\{#AppExeName}'), '', '', SW_SHOWNORMAL, ewNoWait, ResultCode) then
+    Log('Blitzdiktat gestartet.')
+  else
+    Log('Blitzdiktat konnte nicht gestartet werden, Code ' + IntToStr(ResultCode));
+end;
+#endif
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  if (CurStep = ssPostInstall) and WizardIsTaskSelected('localai') then
-    SetUpLocalAi();
+  if CurStep = ssPostInstall then
+  begin
+    if WizardIsTaskSelected('localai') then
+      SetUpLocalAi()
+    else
+      Log('Lokale KI: Aufgabe nicht gewählt.');
+#ifdef AppExeName
+    // Erst jetzt: LM Studio ist installiert, die Vorgabe liegt bereit.
+    StartApp();
+#endif
+  end;
 end;

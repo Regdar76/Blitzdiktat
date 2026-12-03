@@ -59,10 +59,32 @@ class HotkeyService:
         "umschalt": "shift", "umschalttaste": "shift", "option": "alt",
     }
 
+    _MODIFIERS = frozenset({"ctrl", "shift", "alt"})
+
     @classmethod
     def _parse(cls, combo: str) -> frozenset[str]:
         parts = (p.strip() for p in combo.lower().split("+"))
         return frozenset(cls._ALIASES.get(p, p) for p in parts if p)
+
+    @classmethod
+    def problem(cls, combo: str) -> str | None:
+        """Warum sich dieses Kürzel nicht verwenden lässt (None = in Ordnung).
+
+        Ein leeres Feld ist in Ordnung: Die Funktion hat dann kein Kürzel. "+" oder
+        "Strg+Umschalt+" dagegen ergäben ein Kürzel aus nichts bzw. nur aus Zusatztasten –
+        jede Taste oder jedes Strg+Umschalt würde eine Aufnahme starten.
+        """
+        if not combo.strip():
+            return None
+        keys = cls._parse(combo)
+        chars = keys - cls._MODIFIERS
+        if not chars:
+            return "es fehlt die eigentliche Taste, z. B. Strg+Umschalt+R"
+        if not keys & cls._MODIFIERS:
+            return "es fehlt Strg, Umschalt oder Alt – sonst löst jedes Tippen der Taste aus"
+        if any(len(c) != 1 for c in chars):
+            return "nur Strg, Umschalt, Alt und einzelne Zeichen sind möglich, z. B. Strg+Umschalt+R"
+        return None
 
     def _current(self) -> frozenset[str]:
         return frozenset(self._active_mods | self._active_chars)
