@@ -16,19 +16,30 @@
 ; zusammen wären es über 4 GB (GitHub erlaubt 2 GB je Datei), und LM Studio
 ; darf nur vom Hersteller verteilt werden.
 ;
+; Geladen wird VOR dem Kopieren der Programmdateien (PrepareToInstall), mit
+; eigener Fortschrittsanzeige. Scheitert ein Download (kein Netz, Adresse nicht
+; erreichbar, abgebrochen), wird Blitzdiktat trotzdem installiert – ohne
+; Meldung; die App holt die Einrichtung der lokalen KI beim Start nach. Die
+; Installation von Blitzdiktat selbst hängt nie an einem Download.
+;
 ; Neue LM-Studio-Version eintragen:  winget show --id ElementLabs.LMStudio -e
 ; (liefert Adresse und Prüfsumme), Größe in Bytes aus dem Download.
 ; ============================================================================
 
 #define LMStudioVersion "0.4.29-2"
-#define LMStudioUrl     "https://installers.lmstudio.ai/win32/x64/" + LMStudioVersion + "/LM-Studio-" + LMStudioVersion + "-x64.exe"
+; Adressen sind für den Installer-Test (tools\installertest) überschreibbar.
+#ifndef LMStudioUrl
+  #define LMStudioUrl   "https://installers.lmstudio.ai/win32/x64/" + LMStudioVersion + "/LM-Studio-" + LMStudioVersion + "-x64.exe"
+#endif
 #define LMStudioSha256  "969dc4f02f44b215fc68e3ba71f6832359b688e71fd7b0c02d863fbb536c9647"
 #define LMStudioBytes   "654595456"
 #define LMSetupName     "LM-Studio-Setup.exe"
 
 ; Gemma 4 E2B (Apache-2.0), 4-Bit-Fassung von lmstudio-community, fester Stand
 #define GemmaFile       "gemma-4-E2B-it-Q4_K_M.gguf"
-#define GemmaUrl        "https://huggingface.co/lmstudio-community/gemma-4-E2B-it-GGUF/resolve/eed445ccfb8aef2e279df1a97e133baf06e443b4/" + GemmaFile
+#ifndef GemmaUrl
+  #define GemmaUrl      "https://huggingface.co/lmstudio-community/gemma-4-E2B-it-GGUF/resolve/eed445ccfb8aef2e279df1a97e133baf06e443b4/" + GemmaFile
+#endif
 #define GemmaSha256     "71e6e8cb64a76da1a734fb8f6ba389d2784950d9902f5e87244fca0a15190c94"
 #define GemmaBytes      "3427880384"
 ; Name, unter dem LM Studio dieses Modell anbietet
@@ -51,16 +62,17 @@ Name: "localai"; \
     Flags: checkedonce
 
 [Files]
-Source: "{#LMStudioUrl}"; DestName: "{#LMSetupName}"; DestDir: "{#LMSetupDir}"; \
-    Hash: "{#LMStudioSha256}"; ExternalSize: {#LMStudioBytes}; \
-    Flags: external download ignoreversion; Tasks: localai; Check: NeedLMStudio
+; Beide Dateien lädt der [Code]-Teil vorher nach {tmp} (siehe DownloadLocalAi).
+; Fehlt eine, weil der Download nicht gelang, entfällt der Eintrag einfach.
+Source: "{tmp}\{#LMSetupName}"; DestDir: "{#LMSetupDir}"; ExternalSize: {#LMStudioBytes}; \
+    Flags: external skipifsourcedoesntexist ignoreversion; Tasks: localai; Check: NeedLMStudio
 
-Source: "{#GemmaUrl}"; DestName: "{#GemmaFile}"; DestDir: "{#ModelDir}"; \
-    Hash: "{#GemmaSha256}"; ExternalSize: {#GemmaBytes}; \
-    Flags: external download ignoreversion uninsneveruninstall; Tasks: localai; Check: NeedGemma
+Source: "{tmp}\{#GemmaFile}"; DestDir: "{#ModelDir}"; ExternalSize: {#GemmaBytes}; \
+    Flags: external skipifsourcedoesntexist ignoreversion uninsneveruninstall; Tasks: localai; Check: NeedGemma
 
 [Code]
 var
+  LocalAiPage: TDownloadWizardPage;
   LMStudioTestDone: Boolean;
   // Was schon vor diesem Setup da war – nur was das Setup selbst installiert,
   // wird bei der Deinstallation wieder entfernt.
@@ -109,6 +121,11 @@ procedure InitializeWizard();
 var
   FreeBytes, TotalBytes: Int64;
 begin
+  LocalAiPage := CreateDownloadPage(
+    'Lokale KI wird heruntergeladen',
+    'LM Studio und das Sprachmodell Gemma 4 E2B werden geladen. Das dauert je nach Leitung einige Minuten.',
+    nil);
+  LocalAiPage.ShowBaseNameInsteadOfUrl := True;
   LMStudioPreExisting := LMStudioInstalled();
   GemmaPreExisting := GemmaModelPresent();
   LMStudioDataPreExisting := DirExists(ExpandConstant('{%USERPROFILE}\.lmstudio'));
@@ -118,6 +135,44 @@ begin
       WizardSelectTasks('!localai');
       Log('Lokale KI: weniger als 10 GB frei, wird übersprungen.');
     end;
+end;
+
+// ── Download vor der Installation ───────────────────────────────────────────
+// Ein Fehlschlag bricht nichts ab und fragt nichts: Die Dateien fehlen dann
+// einfach, Blitzdiktat wird trotzdem installiert, und die App holt die
+// Einrichtung beim Start nach. (Als [Files]-Download würde ein Fehlschlag die
+// gesamte Installation zurückrollen.)
+procedure DownloadLocalAi();
+begin
+  if not (NeedLMStudio() or NeedGemma()) then
+    Exit;
+  LocalAiPage.Clear;
+  if NeedLMStudio() then
+    LocalAiPage.Add('{#LMStudioUrl}', '{#LMSetupName}', '{#LMStudioSha256}');
+  if NeedGemma() then
+    LocalAiPage.Add('{#GemmaUrl}', '{#GemmaFile}', '{#GemmaSha256}');
+  LocalAiPage.Show;
+  try
+    try
+      LocalAiPage.Download;
+      Log('Lokale KI: Downloads abgeschlossen.');
+    except
+      if LocalAiPage.AbortedByUser then
+        Log('Lokale KI: Download abgebrochen - Installation läuft ohne weiter.')
+      else
+        Log('Lokale KI: Download nicht gelungen (' + GetExceptionMessage +
+            ') - Installation läuft ohne weiter.');
+    end;
+  finally
+    LocalAiPage.Hide;
+  end;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  if WizardIsTaskSelected('localai') then
+    DownloadLocalAi();
 end;
 
 // ── Was gehört Blitzdiktat? (Merkdatei neben der Vorgabe) ───────────────────
@@ -201,6 +256,9 @@ var
   SetupFile, MarkerFile: String;
   ResultCode: Integer;
 begin
+  // Die Kopie im Modellordner steht – das Original im Temp-Ordner gibt 3,4 GB frei.
+  DeleteFile(ExpandConstant('{tmp}\{#GemmaFile}'));
+
   SetupFile := ExpandConstant('{#LMSetupDir}\{#LMSetupName}');
   if FileExists(SetupFile) then
   begin

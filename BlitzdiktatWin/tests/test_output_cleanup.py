@@ -37,6 +37,23 @@ def test_leere_abschnitte_und_teilnehmerzeile_entfallen():
     assert "### Zusammenfassung\nKurze Abstimmung." in out
 
 
+def test_keine_ist_eine_aussage_und_bleibt():
+    text = "## Protokoll\n\n### Mängel\n- Keine\n\n### Nächster Termin\nentfällt"
+    assert clean_protocol(text) == text
+
+
+def test_oberueberschrift_vor_unterabschnitten_bleibt():
+    text = "### Besprochene Punkte\n\n### Estrich\n- trocken\n\n### Elektro\n- fertig"
+    assert clean_protocol(text) == text
+
+
+def test_platzhalter_und_leerer_schluss_entfallen():
+    assert clean_protocol("### Entscheidungen\n- nicht genannt\n\n### Termine\n- 18.12.2026") == \
+        "### Termine\n- 18.12.2026"
+    assert clean_protocol("### Termine\n- 18.12.2026\n\n### Nächster Termin\n") == \
+        "### Termine\n- 18.12.2026"
+
+
 def test_gefuellte_abschnitte_bleiben():
     text = "### Entscheidungen\n- Geräte werden bestellt\n\n### Nächster Termin\nDienstag, 23.02.2027, 14 Uhr"
     assert clean_protocol(text) == text

@@ -59,17 +59,44 @@ def _free_port() -> int:
 
 def test_ohne_lm_studio_kein_start_und_keine_dauerschleife(monkeypatch):
     calls: list[int] = []
+    port = _free_port()
+    monkeypatch.setattr(local_server, "LM_STUDIO_PORT", port)
     monkeypatch.setattr(local_server, "find_lms", lambda: calls.append(1) or None)
     monkeypatch.setattr(local_server, "find_app", lambda: None)
-    url = f"http://127.0.0.1:{_free_port()}/v1"
+    url = f"http://127.0.0.1:{port}/v1"
     assert local_server.ensure_running(url) is False
     assert local_server.ensure_running(url) is False      # Pause nach Fehlversuch
     assert len(calls) == 1
     assert "nicht installiert" in local_server.last_reason()
 
 
+def test_anderer_port_dieses_rechners_wird_nicht_angefasst(monkeypatch):
+    # z. B. Ollama auf 11434: dort darf weder LM Studio gestartet noch "lms" bemüht werden
+    monkeypatch.setattr(local_server, "find_lms", lambda: pytest.fail("darf nicht suchen"))
+    monkeypatch.setattr(local_server, "find_app", lambda: pytest.fail("darf nicht suchen"))
+    monkeypatch.setattr(local_server, "_start", lambda lms, p: pytest.fail("darf nicht starten"))
+    port = _free_port()
+    assert port != local_server.LM_STUDIO_PORT
+    url = f"http://localhost:{port}/v1"
+    result = local_server.start_local_server(url, force=True)
+    assert not result.ok and "nur LM Studio" in result.reason
+    assert local_server.ensure_model_loaded(url, "llama3") is False
+
+
+@pytest.mark.parametrize("url", [
+    "http://localhost:abc/v1", "http://localhost:99999/v1", "http://:1234/v1", "",
+])
+def test_kaputte_adresse_fuehrt_zu_keinem_fehler(monkeypatch, url):
+    monkeypatch.setattr(local_server, "find_lms", lambda: pytest.fail("darf nicht suchen"))
+    monkeypatch.setattr(local_server, "_start", lambda lms, p: pytest.fail("darf nicht starten"))
+    assert local_server.is_reachable(url) is False
+    assert local_server.ensure_running(url) is False
+    assert local_server.ensure_model_loaded(url, "gemma") is False
+
+
 def test_start_mit_richtigem_port(monkeypatch):
     port = _free_port()
+    monkeypatch.setattr(local_server, "LM_STUDIO_PORT", port)
     started: list[tuple[str, int]] = []
     monkeypatch.setattr(local_server, "find_lms", lambda: r"C:\lms.exe")
     monkeypatch.setattr(local_server, "_start", lambda lms, p: started.append((lms, p)) or True)

@@ -11,7 +11,9 @@ Inhalt zu verändern.
 import re
 
 _THINK = re.compile(r"^\s*<think>.*?</think>\s*", re.S | re.I)
-_EMPTY = re.compile(r"^[\s\-–—*•.]*(keine[rs]?|nicht genannt|entfällt|n/a)?[\s\-–—.]*$", re.I)
+# Platzhalter ohne Aussage: nur Striche, "nicht genannt", "n/a". "Keine" oder
+# "entfällt" sind dagegen Aussagen ("Mängel: keine") und bleiben stehen.
+_EMPTY = re.compile(r"^[\s\-–—*•.]*(nicht genannt|nicht erwähnt|n/a)?[\s\-–—.]*$", re.I)
 _QUOTES = (('"', '"'), ("„", "“"), ("“", "”"), ("»", "«"), ("«", "»"))
 
 
@@ -48,7 +50,13 @@ def _drop_empty_parts(lines: list[str]) -> list[str]:
             j = i + 1
             while j < len(lines) and not lines[j].startswith("#"):
                 j += 1
-            if all(_EMPTY.match(x) for x in lines[i + 1:j]):
+            body = lines[i + 1:j]
+            has_placeholder = any(x.strip() for x in body)
+            # Eine Überschrift direkt vor der nächsten ist meist eine
+            # Oberüberschrift ("### Besprochene Punkte" vor "### Estrich") und
+            # bleibt – gestrichen wird nur, wo ein Platzhalter steht oder am Ende
+            # gar nichts mehr folgt.
+            if all(_EMPTY.match(x) for x in body) and (has_placeholder or j == len(lines)):
                 i = j
                 continue
         out.append(line)

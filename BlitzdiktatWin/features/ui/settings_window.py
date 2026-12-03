@@ -670,6 +670,10 @@ class SettingsWindow(ctk.CTkToplevel):
         url = llm_service.normalize_base_url(self._custom_url_entry.get()) \
             or llm_service.DEFAULT_CUSTOM_BASE_URL
         key = self._custom_key_entry.get().strip()
+        problem = llm_service.base_url_problem(self._custom_url_entry.get())
+        if problem:                 # Tippfehler: nichts speichern, nichts versuchen
+            self._custom_status.configure(text=f"❌  {problem}", text_color="#EF4444")
+            return
         self._custom_test_btn.configure(state="disabled")
         self._custom_status.configure(
             text="Verbinde … (startet LM Studio bei Bedarf, das kann eine Minute dauern)",

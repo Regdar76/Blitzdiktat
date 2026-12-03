@@ -3,6 +3,7 @@ import asyncio
 import datetime
 import json as _json
 from typing import TYPE_CHECKING
+from urllib.parse import urlparse
 
 from openai import (
     APIConnectionError,
@@ -88,6 +89,25 @@ def normalize_base_url(url: str) -> str:
     return url
 
 
+def base_url_problem(url: str) -> str | None:
+    """Kurze Meldung, wenn eine Server-Adresse unbrauchbar ist – sonst None.
+
+    Fängt Tippfehler wie "localhost:abc" ab, bevor sie tief im Netzwerk-Code
+    als unverständlicher Fehler auftauchen. Leer gilt als Standardadresse.
+    """
+    url = normalize_base_url(url)
+    if not url:
+        return None
+    try:
+        parsed = urlparse(url)
+        port = parsed.port
+    except ValueError:
+        return "Server-Adresse ungültig: Der Port muss eine Zahl von 1 bis 65535 sein."
+    if parsed.scheme not in ("http", "https") or not parsed.hostname or port == 0:
+        return "Server-Adresse ungültig. Beispiel: http://localhost:1234/v1"
+    return None
+
+
 def is_custom() -> bool:
     return _provider == PROVIDER_CUSTOM
 
@@ -95,6 +115,8 @@ def is_custom() -> bool:
 def config_problem() -> str | None:
     """Kurze Meldung, falls die Textverarbeitung nicht eingerichtet ist – sonst None."""
     if is_custom():
+        if base_url_problem(_custom_base_url):
+            return "Eigener KI-Server: Adresse ungültig — Einstellungen öffnen"
         if not _custom_model:
             return "Eigener KI-Server: kein Modell gewählt — Einstellungen öffnen"
         return None
@@ -228,6 +250,9 @@ async def _complete_custom(messages: list[dict], temperature: float) -> str | No
     """Anfrage an den eigenen Server; Fehler werden in klare Meldungen übersetzt."""
     if not _custom_model:
         raise LLMError("Eigener KI-Server: kein Modell gewählt. Bitte in den Einstellungen wählen.")
+    problem = base_url_problem(_custom_base_url)
+    if problem:
+        raise LLMError(f"Eigener KI-Server: {problem}")
     client_args = dict(
         base_url=_custom_base_url,
         api_key=credentials_service.load_custom_api_key() or "nicht-noetig",

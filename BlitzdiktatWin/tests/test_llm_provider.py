@@ -71,6 +71,31 @@ def test_adresse_wird_ergaenzt(raw, expected):
     assert llm_service.normalize_base_url(raw) == expected
 
 
+@pytest.mark.parametrize("url", [
+    "localhost:abc", "http://localhost:99999/v1", "http://localhost:0/v1", "ftp://server/v1",
+    "http://:1234/v1",
+])
+def test_kaputte_adresse_wird_erkannt(url):
+    assert "ungültig" in llm_service.base_url_problem(url)
+
+
+@pytest.mark.parametrize("url", [
+    "", "localhost:1234", "http://127.0.0.1:11434/v1", "https://ki.firma.example/api/v1",
+])
+def test_brauchbare_adresse_wird_nicht_beanstandet(url):
+    assert llm_service.base_url_problem(url) is None
+
+
+def test_kaputte_adresse_wird_vor_der_aufnahme_gemeldet(monkeypatch):
+    connected: list[dict] = []
+    monkeypatch.setattr(llm_service, "AsyncOpenAI", lambda **kw: connected.append(kw))
+    llm_service.configure_provider("custom", "localhost:abc", "gemma")
+    assert "Adresse ungültig" in llm_service.config_problem()
+    with pytest.raises(llm_service.LLMError, match="Adresse ungültig"):
+        run(llm_service._complete("hallo", "sys", "x", 0.3))
+    assert not connected                            # gar nicht erst verbunden
+
+
 def test_config_problem_openai_ohne_key():
     llm_service.configure_provider("openai")
     assert "API Key" in llm_service.config_problem()

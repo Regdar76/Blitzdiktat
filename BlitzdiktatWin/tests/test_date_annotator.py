@@ -65,6 +65,116 @@ def test_bleibt_unveraendert(today, text):
     assert out.replace(" (26.11.2026)", "") == text
 
 
+# ── Nachprüfung vom 03.12.2026: lieber kein Datum als ein falsches ──────────
+
+D3 = dt.date(2026, 12, 3)    # Donnerstag
+MO = dt.date(2026, 11, 30)   # Montag
+SA = dt.date(2026, 12, 5)    # Samstag
+
+
+@pytest.mark.parametrize("today, text", [
+    # Klammer darf nie mitten in ein Wort geraten
+    (D3, "Das klären wir in den nächsten Wochen."),
+    (D3, "Am nächsten Wochenende ist die Halle belegt."),
+    (D3, "In den kommenden Wochen kommt der Estrich."),
+    (D3, "Das dauert in zwei Wochenenden."),
+    (D3, "Bis Ende der Wochenfrist ist Zeit."),
+    (D3, "Ende des Monatsberichts steht die Summe."),
+    (D3, "Die Montagsrunde trifft sich freitags."),
+    # "morgen" als Tageszeit
+    (D3, "Das war gestern morgen schon so."),
+    (D3, "Jeden morgen das gleiche."),
+    # Rückblick
+    (D3, "Am Montag konnte der Elektriker nicht kommen."),
+    (D3, "Der Kunde meldete sich am Dienstag und sagte ab."),
+    (D3, "Am Montag rief der Bauherr an."),
+    (D3, "Diesen Montag war die Abnahme."),
+    (D3, "Das war z. B. am Dienstag so."),
+    (D3, "Die Begehung war ca. 2 Stunden lang am Dienstag."),
+    (D3, "Er hat am Dienstag mit dem Statiker telefoniert."),
+    (D3, "Wir haben das am Dienstag besprochen."),
+    (D3, "Das haben wir in zwei Wochen geschafft."),
+    (D3, "Der Rohbau wurde in 10 Tagen hochgezogen."),
+    # Jahr steht da oder ist nicht zu entscheiden
+    (D3, "Fertig bis Ende Januar 2028."),
+    (D3, "Das war Ende März 2026."),
+    (D3, "Die Abnahme ist am 1. Juli."),          # 5 Monate zurück oder 7 voraus?
+    # Regeln statt Termine
+    (D3, "Die Baustelle läuft Montag bis Freitag von 7 bis 16 Uhr."),
+    (D3, "Immer am Montag ist Jour fixe."),
+    (D3, "Jeweils am Freitag kommt die Lieferung."),
+    # Wochenende: der Freitag dieser Woche ist vorbei
+    (SA, "Das wird bis Ende der Woche fertig."),
+    # das echte Datum mit Jahr steht schon dahinter
+    (D3, "Wir treffen uns am Freitag, 18.12.2026."),
+    # unsinnige Zahl darf nichts zum Absturz bringen
+    (D3, "Das dauert in 3000000 Tagen."),
+    (D3, "Das dauert in 999 Tagen."),
+])
+def test_im_zweifel_kein_datum(today, text):
+    out = annotate_dates(text, today)
+    if "999" in text:                      # weit in der Zukunft, aber gültig
+        assert out.startswith("Das dauert in 999 Tagen (")
+    else:
+        assert out == text
+
+
+@pytest.mark.parametrize("today, text, expected", [
+    # nur EIN Datum, und zwar das genannte
+    (D3, "Wir treffen uns am Freitag, den 18. Dezember.",
+     "Wir treffen uns am Freitag, den 18. Dezember (18.12.2026)."),
+    (D3, "Ab Montag, dem 14. Dezember, ist gesperrt.",
+     "Ab Montag, dem 14. Dezember (14.12.2026), ist gesperrt."),
+    # Tageszeit: nur "heute" bekommt ein Datum
+    (D3, "Ich habe heute morgen mit dem Statiker telefoniert.",
+     "Ich habe heute (03.12.2026) morgen mit dem Statiker telefoniert."),
+    (D3, "Wir starten am Montag morgen um 7 Uhr.",
+     "Wir starten am Montag (07.12.2026) morgen um 7 Uhr."),
+    (D3, "Die Lieferung kommt nächste Woche Freitagabend.",
+     "Die Lieferung kommt nächste Woche Freitagabend (11.12.2026)."),
+    # Wochentag mit Wochenangabe ist EINE Angabe
+    (MO, "Das klären wir am Dienstag nächster Woche.",
+     "Das klären wir am Dienstag nächster Woche (08.12.2026)."),
+    (D3, "Abgabe bis Freitag übernächster Woche.",
+     "Abgabe bis Freitag übernächster Woche (18.12.2026)."),
+    (D3, "Wir sehen uns am Montag in zwei Wochen.",
+     "Wir sehen uns am Montag in zwei Wochen (14.12.2026)."),
+    # Uhrzeit ist kein Datum
+    (D3, "Wir starten am Montag, 9.30 Uhr.", "Wir starten am Montag (07.12.2026), 9.30 Uhr."),
+    # Rückblick mit eindeutigem Datum
+    (D3, "Die Rechnung vom 1. Oktober ist noch offen.",
+     "Die Rechnung vom 1. Oktober (01.10.2026) ist noch offen."),
+    (D3, "Seit dem 1. Oktober läuft die Heizung nicht.",
+     "Seit dem 1. Oktober (01.10.2026) läuft die Heizung nicht."),
+    (D3, "Ende November haben wir geliefert.", "Ende November (30.11.2026) haben wir geliefert."),
+    (D3, "Urlaub vom 20. Dezember bis 5. Januar.",
+     "Urlaub vom 20. Dezember (20.12.2026) bis 5. Januar (05.01.2027)."),
+    # "über nächste Woche" ohne Wochentag meint die nächste Woche
+    (D3, "Wir müssen noch über nächste Woche sprechen.",
+     "Wir müssen noch über nächste Woche (Woche ab 07.12.2026) sprechen."),
+    # Wochentag nach bloßem Komma gehört nicht mehr dazu
+    (D3, "Wir liefern in zwei Wochen, Montag kommt aber schon der Estrich.",
+     "Wir liefern in zwei Wochen (17.12.2026), Montag kommt aber schon der Estrich."),
+    # Zusage in indirekter Rede: der Teilsatz zeigt nach vorn
+    (D3, "Er hat gesagt, er will am Montag kommen.",
+     "Er hat gesagt, er will am Montag (07.12.2026) kommen."),
+    (D3, "Die Abnahme ist am Montag geplant.", "Die Abnahme ist am Montag (07.12.2026) geplant."),
+    (D3, "Der Termin ist am Montag gegen 9 Uhr.", "Der Termin ist am Montag (07.12.2026) gegen 9 Uhr."),
+    # Bedingung für die Zukunft trotz "war"
+    (D3, "Wenn bis Freitag keiner da war, bestelle ich selbst jemanden.",
+     "Wenn bis Freitag (04.12.2026) keiner da war, bestelle ich selbst jemanden."),
+    # "ist … gesperrt" ist kein Rückblick: das nahe Datum zählt
+    (D3, "Die Zufahrt ist am 14. Dezember gesperrt.",
+     "Die Zufahrt ist am 14. Dezember (14.12.2026) gesperrt."),
+    # nicht zu entscheiden – außer der Satz blickt klar zurück
+    (D3, "Am 1. Juli war die Grundsteinlegung.", "Am 1. Juli (01.07.2026) war die Grundsteinlegung."),
+    (D3, "Übermorgen kommt der Maler, in vierzehn Tagen der Elektriker.",
+     "Übermorgen (05.12.2026) kommt der Maler, in vierzehn Tagen (17.12.2026) der Elektriker."),
+])
+def test_genau_dieses_ergebnis(today, text, expected):
+    assert annotate_dates(text, today) == expected
+
+
 def test_mehrere_angaben_in_einem_text():
     text = ("Herr Aydin, bitte bestellen Sie die Geräte bis Freitag. "
             "Den Test mache ich übermorgen. Wir sehen uns in drei Wochen wieder.")

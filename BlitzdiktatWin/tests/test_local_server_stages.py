@@ -41,7 +41,9 @@ def test_knopf_in_den_einstellungen_ignoriert_die_pause(monkeypatch):
     calls: list[int] = []
     monkeypatch.setattr(local_server, "find_lms", lambda: calls.append(1) or None)
     monkeypatch.setattr(local_server, "find_app", lambda: None)
-    url = f"http://127.0.0.1:{_free_port()}/v1"
+    port = _free_port()
+    monkeypatch.setattr(local_server, "LM_STUDIO_PORT", port)
+    url = f"http://127.0.0.1:{port}/v1"
     assert not local_server.start_local_server(url)
     assert not local_server.start_local_server(url)             # Pause: kein neuer Versuch
     assert not local_server.start_local_server(url, force=True)

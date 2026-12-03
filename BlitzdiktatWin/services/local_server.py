@@ -14,7 +14,8 @@ nie von Hand eingreifen muss:
   3. Läuft der Server, aber das Modell ist nicht geladen: mit ausreichender
      Kontextlänge laden.
 
-Für Server auf anderen Rechnern oder andere Programme passiert hier nichts.
+Das gilt nur für LM Studios üblichen Port 1234 auf diesem Rechner. Für Server
+auf anderen Rechnern oder andere Programme auf anderen Ports passiert hier nichts.
 """
 
 import glob
@@ -29,7 +30,8 @@ from dataclasses import dataclass
 from urllib.parse import urlparse
 
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
-_RETRY_PAUSE = 60.0          # nach einem Fehlversuch nicht sofort wieder starten
+LM_STUDIO_PORT = 1234        # nur auf diesem Port wird LM Studio selbst gestartet
+_RETRY_PAUSE = 60.0         # nach einem Fehlversuch nicht sofort wieder starten
 _AFTER_LAUNCH_FIRST = 8.0    # Sekunden nach dem Öffnen von LM Studio bis zum ersten Server-Start
 _AFTER_LAUNCH_SECOND = 40.0
 CONTEXT_LENGTH = 8192       # Mindestlänge, damit lange Protokolle nicht abgeschnitten werden
@@ -49,17 +51,34 @@ class StartResult:
 
 
 def host_and_port(base_url: str) -> tuple[str, int]:
-    parsed = urlparse(base_url if "://" in base_url else "http://" + base_url)
-    port = parsed.port or (443 if parsed.scheme == "https" else 80)
-    return (parsed.hostname or "").lower(), port
+    """Rechnername und Port einer Adresse; ('', 0), wenn sie sich nicht lesen lässt."""
+    try:
+        parsed = urlparse(base_url if "://" in base_url else "http://" + base_url)
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        return (parsed.hostname or "").lower(), port
+    except ValueError:                      # "localhost:abc", Port über 65535
+        return "", 0
 
 
 def is_local_url(base_url: str) -> bool:
     return host_and_port(base_url)[0] in _LOCAL_HOSTS
 
 
+def is_lm_studio_url(base_url: str) -> bool:
+    """Zeigt die Adresse auf LM Studios üblichen Port auf diesem Rechner?
+
+    Nur dort startet Blitzdiktat LM Studio und lädt Modelle. Auf anderen Ports
+    dieses Rechners läuft vermutlich ein anderes Programm (Ollama, llama-server …);
+    ein dort fremd gestarteter LM-Studio-Server würde nur Verwirrung stiften.
+    """
+    host, port = host_and_port(base_url)
+    return host in _LOCAL_HOSTS and port == LM_STUDIO_PORT
+
+
 def is_reachable(base_url: str, timeout: float = 1.5) -> bool:
     host, port = host_and_port(base_url)
+    if not host or not port:
+        return False
     try:
         with socket.create_connection((host, port), timeout=timeout):
             return True
@@ -132,6 +151,12 @@ def start_local_server(base_url: str, wait: float = 90.0, force: bool = False) -
         return StartResult(False, "Der Server läuft nicht auf diesem Rechner.")
     if is_reachable(base_url):
         return StartResult(True)
+    if not is_lm_studio_url(base_url):
+        _last_reason = (
+            f"Unter {base_url[:50]} antwortet kein Server. Blitzdiktat startet nur LM Studio "
+            f"(Port {LM_STUDIO_PORT}) selbst."
+        )
+        return StartResult(False, _last_reason)
     with _lock:
         if is_reachable(base_url):          # ein anderer Aufruf war schneller
             return StartResult(True)
@@ -272,8 +297,8 @@ def ensure_model_loaded(base_url: str, model: str) -> bool:
     Bestmöglich: Läuft etwas nicht, bleibt es beim automatischen Laden von LM
     Studio (JIT). True = Modell ist geladen oder konnte geladen werden.
     """
-    if not model or not is_local_url(base_url):
-        return False
+    if not model or not is_lm_studio_url(base_url):
+        return False                        # anderes Programm: "lms" bleibt aus dem Spiel
     key = _norm(model)
     if key in _loaded_ok:
         return True

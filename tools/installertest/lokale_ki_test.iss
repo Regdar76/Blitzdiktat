@@ -9,14 +9,21 @@
 ; Bauen:    ISCC.exe /O<Ausgabeordner> lokale_ki_test.iss
 ; Starten:  lokale-ki-test.exe /VERYSILENT /SUPPRESSMSGBOXES /TASKS=localai
 ;               /DIR=<Zielordner> /LOG=<Zielordner>.log
-; Erwartet: <Zielordner>\modelle\gemma-4-E2B-it-Q4_K_M.gguf
+; Erwartet: <Ordner des Testinstallers>\ziel\modelle\gemma-4-E2B-it-Q4_K_M.gguf
+;           <Ordner des Testinstallers>\ziel\vorgabe\lokale_ki_einrichten.json
 ;           <Zielordner>\Setup-Dateien\LM-Studio-Setup.exe
-;           <Zielordner>\vorgabe\lokale_ki_einrichten.json
+; (Modell und Vorgabe liegen neben dem Testinstaller, weil der Baustein ihre
+;  Orte schon prüft, bevor der Zielordner feststeht.)
+;
+; Fehlerfall (ein Download scheitert): mit einer kaputten Adresse bauen, z. B.
+;   ISCC.exe /DGemmaUrl=https://huggingface.co/gibt-es-nicht.gguf ...
+; Erwartet: Setup endet trotzdem mit Code 0, modelle\ und die Vorgabe-Datei
+;           fehlen, im Log steht "Lokale KI: Download nicht gelungen".
 ; ============================================================================
 
 #define LokaleKiTest
-#define ModelDir  "{app}\modelle"
-#define MarkerDir "{app}\vorgabe"
+#define ModelDir  "{src}\ziel\modelle"
+#define MarkerDir "{src}\ziel\vorgabe"
 
 [Setup]
 AppName=Blitzdiktat-Installertest
