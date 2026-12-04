@@ -13,7 +13,7 @@
 param(
     [ValidateSet('', 'installiert', 'entfernt', 'entfernt-samt-lmstudio')]
     [string]$Erwartet = '',
-    [string]$Version = '2.2.0'
+    [string]$Version = '2.2.1'
 )
 
 $GemmaBytes = 3427880384

@@ -6,6 +6,7 @@ Zugleich E-Mail-Lektor: E-Mail einfügen, korrigieren oder im Ton anpassen, prü
 * Diktierter Text erscheint hier statt im Zielfenster; weiter diktieren hängt an.
 * Beliebiger Text lässt sich einfügen (Strg+V oder "Einfügen") und dann überarbeiten.
   Ist etwas markiert, wirkt der Knopf nur auf die Markierung, sonst auf den ganzen Text.
+* Das Menü "Überarbeiten" bietet Korrigieren, Verbessern, Beruhigen und Emojis.
 * "Korrigieren" berichtigt nur Rechtschreibung, Grammatik und Zeichensetzung.
   "Verbessern" überarbeitet auch die Formulierung – im gewählten Ton.
   Der zitierte Verlauf einer E-Mail bleibt dabei unberührt.
@@ -13,7 +14,7 @@ Zugleich E-Mail-Lektor: E-Mail einfügen, korrigieren oder im Ton anpassen, prü
   "Änderungen" listet sie als vorher → nachher.
 * "E-Mail" macht aus Stichworten eine fertige E-Mail. Wurde vorher eine erhaltene
   E-Mail gemerkt, wird es die Antwort darauf.
-* "Zurück" (↶) nimmt die letzte Änderung zurück.
+* "Rückgängig" (↶) nimmt die letzte Änderung zurück.
 * "Kopieren" legt den Text in die Zwischenablage, "Exportieren" speichert ihn
   als Textdatei oder PDF. Der Entwurf bleibt bis zum nächsten Öffnen erhalten.
 """
@@ -37,7 +38,7 @@ _GREEN = ("#16A34A", "#22C55E")
 _RED = "#EF4444"
 _AMBER = "#F59E0B"
 
-# Überarbeitungen: Knopf → (Beschriftung, Statustext)
+# Überarbeitungen: Art → (Beschriftung, Statustext)
 TRANSFORMS = {
     "proofread": ("✔  Korrigieren", "Wird korrigiert …"),
     "improve": ("✨  Verbessern", "Wird verbessert …"),
@@ -45,9 +46,21 @@ TRANSFORMS = {
     "calm": ("🔥  Beruhigen", "Wird beruhigt …"),
     "emoji": ("😊  Emojis", "Emojis werden ergänzt …"),
 }
-_COLORS = {
-    "proofread": "#16A34A", "improve": "#8B5CF6", "email": "#2563EB",
-    "calm": "#F97316", "emoji": "#06B6D4",
+# Menü "Überarbeiten": Eintrag → kurze Erklärung (None = Trennlinie)
+EDIT_MENU = (
+    ("proofread", "nur Rechtschreibung, Grammatik, Zeichensetzung"),
+    ("improve", "auch Formulierung und Lesefluss, im gewählten Ton"),
+    (None, ""),
+    ("calm", "verärgerten Text sachlich fassen"),
+    ("emoji", "passende Emojis ergänzen"),
+)
+# Drei Knopf-Stile statt einer Farbe je Knopf: Blau (Vorgabe des Themas) für die beiden
+# Hauptschritte Diktieren und Kopieren, Grau für alles, was Text holt oder umformt,
+# nur ein Rahmen für Nebenfunktionen.
+_TOOL = {"fg_color": ("#6B7280", "#4B5563"), "hover_color": ("#4B5563", "#374151")}
+_PLAIN = {
+    "fg_color": "transparent", "border_width": 1, "border_color": ("#D1D5DB", "#4B5563"),
+    "text_color": ("#374151", "#D1D5DB"), "hover_color": ("#E5E7EB", "#374151"),
 }
 # Ton für "Verbessern" und "E-Mail": Anzeige → Schlüssel ("" = wie in den Einstellungen)
 TONES = {
@@ -81,7 +94,7 @@ class NotizWindow(ctk.CTkToplevel):
 
         self.title("Blitzdiktat – Notiz und E-Mail-Lektor")
         self.geometry(f"{_W}x{_H}")
-        self.minsize(420, 440)
+        self.minsize(480, 460)
         self.attributes("-topmost", True)
         self.protocol("WM_DELETE_WINDOW", self.hide)
         self.update_idletasks()
@@ -125,75 +138,78 @@ class NotizWindow(ctk.CTkToplevel):
         )
         self._status.pack(fill="x", padx=14)
 
-        row1 = ctk.CTkFrame(self, fg_color="transparent")
-        row1.pack(fill="x", padx=12, pady=(4, 0))
-        self._dictate_btn = ctk.CTkButton(row1, text="🎙  Diktieren", command=self._toggle_dictation)
-        self._dictate_btn.pack(side="left", expand=True, fill="x", padx=(0, 4))
+        # Knöpfe in Zeilen mit festen Breitenverhältnissen (Hälften und Drittel), damit die Kanten
+        # fluchten. Jeder Knopf hat seine eigene Spalte – überspannt ein Knopf mehrere, hält Tk
+        # die Spalten nicht gleich breit.
+        def button_row(weights: tuple[int, ...], pady) -> ctk.CTkFrame:
+            row = ctk.CTkFrame(self, fg_color="transparent")
+            row.pack(fill="x", padx=10, pady=pady)
+            for col, weight in enumerate(weights):
+                row.grid_columnconfigure(col, weight=weight, uniform="knopf")
+            return row
+
+        def place(widget, col: int) -> None:
+            widget.grid(row=0, column=col, sticky="ew", padx=2)
+
+        # Text holen
+        row_in = button_row((1, 1), (4, 0))
+        self._dictate_btn = ctk.CTkButton(row_in, text="🎙  Diktieren", width=1, command=self._toggle_dictation)
+        place(self._dictate_btn, 0)
         self._paste_btn = ctk.CTkButton(
-            row1, text="📥  Einfügen", command=self._paste_clipboard,
-            fg_color=("#6B7280", "#4B5563"), hover_color=("#4B5563", "#374151"),
+            row_in, text="📥  Einfügen", width=1, command=self._paste_clipboard, **_TOOL,
         )
-        self._paste_btn.pack(side="left", expand=True, fill="x")
+        place(self._paste_btn, 1)
 
-        self._transform_btns: dict[str, ctk.CTkButton] = {}
-
-        def transform_button(parent, key: str, command=None) -> None:
-            btn = ctk.CTkButton(
-                parent, text=TRANSFORMS[key][0], fg_color=_COLORS[key],
-                command=command or (lambda k=key: self._transform(k)),
-            )
-            btn.pack(side="left", expand=True, fill="x", padx=(0, 4))
-            self._transform_btns[key] = btn
-
-        # Lektorat: korrigieren, verbessern, Ton
-        row2 = ctk.CTkFrame(self, fg_color="transparent")
-        row2.pack(fill="x", padx=12, pady=(4, 0))
-        transform_button(row2, "proofread")
-        transform_button(row2, "improve")
+        # Überarbeiten: zwei Menüs und der Ton (gilt für "Verbessern" und "E-Mail")
+        row_edit = button_row((1, 1, 1), (4, 0))
+        self._edit_btn = ctk.CTkButton(
+            row_edit, text="✨  Überarbeiten  ▾", width=1, command=self._show_edit_menu, **_TOOL,
+        )
+        place(self._edit_btn, 0)
+        self._email_btn = ctk.CTkButton(
+            row_edit, text=TRANSFORMS["email"][0] + "  ▾", width=1, command=self._show_email_menu, **_TOOL,
+        )
+        place(self._email_btn, 1)
         self._tone_var = ctk.StringVar(value=next(iter(TONES)))
         self._tone_menu = ctk.CTkOptionMenu(
-            row2, variable=self._tone_var, values=list(TONES), width=160,
-            fg_color=("#6B7280", "#4B5563"), button_color=("#4B5563", "#374151"),
+            row_edit, variable=self._tone_var, values=list(TONES), width=1, dynamic_resizing=False,
+            font=ctk.CTkFont(size=12),
+            fg_color=_TOOL["fg_color"], button_color=_TOOL["hover_color"],
             button_hover_color=("#374151", "#1F2937"),
         )
-        self._tone_menu.pack(side="left")
+        place(self._tone_menu, 2)
 
-        # Schreiben und Umformen
-        row_write = ctk.CTkFrame(self, fg_color="transparent")
-        row_write.pack(fill="x", padx=12, pady=(4, 0))
-        transform_button(row_write, "email", command=self._show_email_menu)
-        transform_button(row_write, "calm")
-        transform_button(row_write, "emoji")
-        self._undo_btn = ctk.CTkButton(
-            row_write, text="↶", width=40, command=self._undo,
-            fg_color=("#6B7280", "#4B5563"), hover_color=("#4B5563", "#374151"),
-        )
-        self._undo_btn.pack(side="left")
-
-        row3 = ctk.CTkFrame(self, fg_color="transparent")
-        row3.pack(fill="x", padx=12, pady=(4, 12))
-        self._new_btn = ctk.CTkButton(
-            row3, text="🗑  Neu", width=70, command=self._new_note,
-            fg_color="transparent", border_width=1,
-            border_color=("#D1D5DB", "#4B5563"), text_color=("#374151", "#D1D5DB"),
-        )
-        self._new_btn.pack(side="left", padx=(0, 4))
+        # Prüfen
+        row_check = button_row((1, 1), (4, 0))
+        self._undo_btn = ctk.CTkButton(row_check, text="↶  Rückgängig", width=1, command=self._undo, **_PLAIN)
+        place(self._undo_btn, 0)
         self._changes_btn = ctk.CTkButton(
-            row3, text="🔍  Änderungen", width=120, command=self._show_changes,
-            fg_color="transparent", border_width=1,
-            border_color=("#D1D5DB", "#4B5563"), text_color=("#374151", "#D1D5DB"),
+            row_check, text="🔍  Änderungen", width=1, command=self._show_changes, **_PLAIN,
         )
-        self._changes_btn.pack(side="left", padx=(0, 4))
+        place(self._changes_btn, 1)
+
+        # Ergebnis
+        ctk.CTkFrame(self, height=1, fg_color=("#D1D5DB", "#374151")).pack(fill="x", padx=12, pady=(10, 0))
+        row_out = button_row((1, 1, 1), (10, 12))
+        self._new_btn = ctk.CTkButton(row_out, text="🗑  Neu", width=1, command=self._new_note, **_PLAIN)
+        place(self._new_btn, 0)
         self._export_btn = ctk.CTkButton(
-            row3, text="💾  Exportieren", command=self._show_export_menu,
-            fg_color="transparent", border_width=1,
-            border_color=("#D1D5DB", "#4B5563"), text_color=("#374151", "#D1D5DB"),
+            row_out, text="💾  Exportieren  ▾", width=1, command=self._show_export_menu, **_PLAIN,
         )
-        self._export_btn.pack(side="left", expand=True, fill="x", padx=(0, 4))
+        place(self._export_btn, 1)
         self._copy_btn = ctk.CTkButton(
-            row3, text="📋  Kopieren", command=self._copy, font=ctk.CTkFont(weight="bold"),
+            row_out, text="📋  Kopieren", width=1, command=self._copy, font=ctk.CTkFont(weight="bold"),
         )
-        self._copy_btn.pack(side="left", expand=True, fill="x")
+        place(self._copy_btn, 2)
+
+        self._edit_menu = tk.Menu(self, tearoff=0)
+        for key, hint in EDIT_MENU:
+            if key is None:
+                self._edit_menu.add_separator()
+                continue
+            self._edit_menu.add_command(
+                label=f"{TRANSFORMS[key][0]}  –  {hint}", command=lambda k=key: self._transform(k),
+            )
 
         self._export_menu = tk.Menu(self, tearoff=0)
         self._export_menu.add_command(label="Als Textdatei (.txt) …", command=lambda: self._export("txt"))
@@ -599,8 +615,15 @@ class NotizWindow(ctk.CTkToplevel):
             else "E-Mail aus diesem Text schreiben",
         )
         self._email_menu.entryconfigure(3, state="normal" if self._reference else "disabled")
-        button = self._transform_btns["email"]
-        self._email_menu.tk_popup(button.winfo_rootx(), button.winfo_rooty() + button.winfo_height())
+        self._popup(self._email_menu, self._email_btn)
+
+    def _show_edit_menu(self) -> None:
+        self._popup(self._edit_menu, self._edit_btn)
+
+    @staticmethod
+    def _popup(menu: tk.Menu, button) -> None:
+        """Klappt das Menü direkt unter seinem Knopf auf."""
+        menu.tk_popup(button.winfo_rootx(), button.winfo_rooty() + button.winfo_height())
 
     def _keep_reference(self) -> None:
         """Merkt den Text (oder die Markierung) als erhaltene E-Mail und macht das Feld frei
@@ -636,7 +659,7 @@ class NotizWindow(ctk.CTkToplevel):
         self._busy = busy
         state = "disabled" if busy else "normal"
         for btn in (
-            *self._transform_btns.values(), self._paste_btn, self._new_btn, self._undo_btn,
+            self._edit_btn, self._email_btn, self._paste_btn, self._new_btn, self._undo_btn,
             self._changes_btn, self._tone_menu,
         ):
             btn.configure(state=state)

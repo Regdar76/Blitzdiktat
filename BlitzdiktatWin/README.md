@@ -78,6 +78,8 @@ Der Text erscheint nicht im Zielfenster, sondern in einem kleinen Notiz-Fenster.
 **E-Mail-Lektor (im Notiz-Fenster):**
 E-Mail im Mail-Programm kopieren, im Notiz-Fenster einfügen, überarbeiten, prüfen, mit „Kopieren" zurück. Blitzdiktat greift dabei nicht in das Mail-Programm ein.
 
+Korrigieren, Verbessern, Beruhigen und Emojis stehen im Menü **Überarbeiten**; daneben liegen das Menü **E-Mail** und die Wahl des Tons.
+
 - **Korrigieren** berichtigt nur Rechtschreibung, Grammatik und Zeichensetzung; Wortlaut, Ton, Anrede und Absätze bleiben. Lange Texte gehen absatzweise an die KI.
 - **Verbessern** überarbeitet auch Formulierung und Lesefluss. Der Ton ist wählbar: wie eingestellt (Einstellungen von Blitzdiktat+), förmlich, freundlich oder kurz. Inhalt, Anrede (du/Sie), Begrüßung und Grußformel bleiben.
 - **Änderungen:** Nach „Korrigieren" und „Verbessern" sind die geänderten Stellen markiert; der Knopf listet sie als vorher → nachher. Ändert eine „Korrektur" mehr als einzelne Stellen, warnt das Fenster (das Modell hat dann umformuliert oder die E-Mail beantwortet statt korrigiert).

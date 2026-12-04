@@ -262,8 +262,22 @@ def test_nicht_einsetzbares_ergebnis_landet_in_der_zwischenablage(root, win, mon
 
 def test_waehrend_der_arbeit_sind_alle_knoepfe_gesperrt(root, win):
     win._set_busy(True, "Wird korrigiert …")
-    states = [b.cget("state") for b in (*win._transform_btns.values(), win._changes_btn, win._tone_menu)]
+    knoepfe = (win._edit_btn, win._email_btn, win._changes_btn, win._tone_menu, win._paste_btn, win._undo_btn)
+    states = [b.cget("state") for b in knoepfe]
     win._set_busy(False)
-    assert set(states) == {"disabled"} and set(win._transform_btns) == {
-        "proofread", "improve", "email", "calm", "emoji",
-    }
+    assert set(states) == {"disabled"}
+    assert {b.cget("state") for b in knoepfe} == {"normal"}
+
+
+def test_menue_ueberarbeiten_bietet_die_vier_ueberarbeitungen(root, win, monkeypatch):
+    gewaehlt: list[str] = []
+    monkeypatch.setattr(win, "_transform", gewaehlt.append)
+    menu = win._edit_menu
+    eintraege = [i for i in range(menu.index("end") + 1) if menu.type(i) == "command"]
+    labels = [menu.entrycget(i, "label") for i in eintraege]
+    for i in eintraege:
+        menu.invoke(i)
+    assert gewaehlt == ["proofread", "improve", "calm", "emoji"]
+    assert [label.split("  –  ")[0] for label in labels] == [
+        "✔  Korrigieren", "✨  Verbessern", "🔥  Beruhigen", "😊  Emojis",
+    ]

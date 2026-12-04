@@ -144,7 +144,8 @@ class HelpWindow(ctk.CTkToplevel):
             "Ein kleines Fenster zum Diktieren, Einfügen, Überarbeiten und Kopieren. "
             "Als E-Mail-Lektor: E-Mail im Mail-Programm kopieren, hier einfügen, "
             "überarbeiten, prüfen und mit „Kopieren“ zurück ins Mail-Programm. "
-            "Ist etwas markiert, wirken die Knöpfe nur auf die Markierung.")
+            "Ist etwas markiert, wirkt die Überarbeitung nur auf die Markierung. "
+            "Korrigieren, Verbessern, Beruhigen und Emojis stehen im Menü „Überarbeiten“.")
         self._bullet(scroll,
             "Korrigieren: berichtigt nur Rechtschreibung, Grammatik und Zeichensetzung — "
             "Wortlaut, Ton, Anrede und Absätze bleiben")
@@ -159,7 +160,7 @@ class HelpWindow(ctk.CTkToplevel):
             "Anrede und Gruß. Für eine Antwort erst die erhaltene E-Mail einfügen und über "
             "„E-Mail → merken“ ablegen, dann die Stichworte diktieren oder tippen")
         self._bullet(scroll, "Beruhigen und Emojis wie bei den gleichnamigen Funktionen")
-        self._bullet(scroll, "↶ nimmt die letzte Änderung zurück; Export als Textdatei oder PDF")
+        self._bullet(scroll, "Rückgängig (↶) nimmt die letzte Änderung zurück; Export als Textdatei oder PDF")
         self._tip(scroll,
             "Der zitierte Verlauf unter einer E-Mail („Von: … Gesendet: …“) wird nicht "
             "verändert und nicht an die KI geschickt. Eine gemerkte E-Mail bleibt nur bis "
