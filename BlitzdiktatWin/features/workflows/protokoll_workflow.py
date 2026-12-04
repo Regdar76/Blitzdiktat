@@ -3,7 +3,7 @@ import os
 import threading
 
 from services.transcription_service import transcribe_sync
-from services import llm_service
+from services import llm_service, local_transcription_service
 from services.error_handler import friendly_message
 from .base_workflow import WorkflowPhase, WorkflowType
 from .recording_workflow import RecordingWorkflow
@@ -80,7 +80,7 @@ class ProtokollWorkflow(RecordingWorkflow):
         try:
             if ext in AUDIO_EXTENSIONS:
                 status = (
-                    f"Wird lokal transkribiert ({self._local_model}) ..."
+                    local_transcription_service.status_text(self._local_model)
                     if self._backend == "local"
                     else "Wird transkribiert ..."
                 )

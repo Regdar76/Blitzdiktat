@@ -6,7 +6,7 @@
 ; ============================================================================
 
 #define AppName      "Blitzdiktat"
-#define AppVersion   "2.2.1"
+#define AppVersion   "2.2.2"
 #define AppPublisher "Thorben Meier"
 #define AppURL       "https://github.com/Regdar76/Blitzdiktat"
 #define AppExeName   "Blitzdiktat.exe"

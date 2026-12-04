@@ -126,7 +126,9 @@ Offline-Transkription via `faster-whisper` ist vollständig implementiert und is
 %APPDATA%\Blitzdiktat\whisper_models\
 ```
 
-Verfügbare Modelle: tiny, base, small (Standard, empfohlen), medium, large-v3.
+Verfügbare Modelle: tiny, base, small (Standard, empfohlen), medium, large-v3. Die Erkennung rechnet auf dem Prozessor; medium braucht etwa dreimal so lange wie small, large-v3 noch deutlich länger.
+
+Stille und Rauschen schneidet Blitzdiktat vor der Erkennung heraus (Sprechpausen-Erkennung Silero VAD, in faster-whisper enthalten). Ohne das rechnet Whisper an Pausen ein Vielfaches der Sprechzeit und erfindet dort Text.
 
 Siehe [../docs/local-models.md](../docs/local-models.md) für Details.
 

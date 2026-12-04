@@ -11,7 +11,7 @@ setzen optional `PROCESS_STATUS`.
 import asyncio
 import threading
 
-from services import vocabulary_service
+from services import local_transcription_service, vocabulary_service
 from services.audio_recorder import AudioRecorder
 from services.transcript_store import save_transcript
 from services.transcription_service import transcribe_sync
@@ -93,7 +93,7 @@ class RecordingWorkflow(BaseWorkflow):
         raw = ""
         try:
             status = (
-                f"Wird lokal transkribiert ({self._local_model}) ..."
+                local_transcription_service.status_text(self._local_model)
                 if self._backend == "local"
                 else "Wird transkribiert ..."
             )
