@@ -4,6 +4,8 @@
 
 Windows version of [Blitzdiktat](../README.en.md) — same idea, same workflows, a native Windows experience via the system tray.
 
+The [Windows installer](https://github.com/Regdar76/Blitzdiktat/releases/tag/win-v2.2.3) includes Whisper Small and requires no Python installation. See the [Windows 2.2.3 release notes](https://github.com/Regdar76/Blitzdiktat/releases/tag/win-v2.2.3) for fixes to dictation, data retention and minutes.
+
 ## What it does
 
 | Workflow | Shortcut (default) | Description |
@@ -12,7 +14,8 @@ Windows version of [Blitzdiktat](../README.en.md) — same idea, same workflows,
 | ✨ **Blitzdiktat+** | `Ctrl+Shift+T` | Record → transcribe → improve |
 | 🔥 **Blitzdiktat $%&!** | `Ctrl+Shift+D` | Frustration in → calm message out |
 | 😊 **Blitzdiktat :)** | `Ctrl+Shift+E` | Record text → add emojis |
-| 📋 **Blitzdiktat Protokoll** | `Ctrl+Shift+P` | Record a meeting → generate structured minutes |
+| 📋 **Blitzdiktat Protokoll** | `Ctrl+Shift+P` | Record or import a meeting → generate structured minutes |
+| 📝 **Blitzdiktat Notiz** | `Ctrl+Shift+N` | Dictate into the notes window, edit text and draft emails |
 
 All shortcuts are freely configurable in the settings.
 
@@ -20,12 +23,18 @@ All shortcuts are freely configurable in the settings.
 
 Records a meeting, a discussion or a site meeting and automatically turns it into structured minutes in German — no matter which language was spoken. The minutes start with a summary that even outsiders can understand immediately, and below it contain the date, topic, participants, points discussed, decisions, open tasks with owners and deadlines, as well as — if mentioned during the conversation — the next appointment (insofar as it can be inferred from the content). The result is inserted into the most recently active window and additionally saved as a `.pdf`.
 
-## Requirements
+Long transcripts are processed in sections. The workflow accepts audio files and text transcripts, including UTF-16 text files.
+
+## Notes and email editing
+
+Use the notes window to dictate or paste text. You can proofread, rewrite selected text, draft an email and export the result as TXT or PDF. The draft stays available when you reopen the notes window.
+
+## Requirements for running from source
 
 - Windows 11 (Windows 10 probably works too)
 - Python 3.11 or newer
 - For local transcription: `pip install faster-whisper`
-- For text improvement, venting, emojis and minutes: an OpenAI API key with access to `gpt-4o-mini` and `gpt-4o`
+- For text editing and minutes: an OpenAI API key or an OpenAI-compatible server such as LM Studio
 - For online transcription: an OpenAI API key with access to `whisper-1`
 - A microphone
 
@@ -57,7 +66,7 @@ Or directly:
 python main.py
 ```
 
-On first launch the main window opens automatically. Enter the OpenAI API key there or via "Settings" — it is stored securely in the Windows Credential Manager.
+On first launch the main window opens automatically. To use OpenAI, add your key in Settings. It is stored in the Windows Credential Manager. For local text AI, see the provider settings below.
 
 ## Usage
 
@@ -82,12 +91,12 @@ BlitzdiktatWin/
     audio_recorder.py               Microphone recording (sounddevice)
     transcription_service.py        Dispatcher: local or online
     local_transcription_service.py  Offline transcription (faster-whisper)
-    llm_service.py                  OpenAI Chat Completions
+    llm_service.py                  OpenAI or a compatible text AI server
     hotkey_service.py               Global shortcuts (pynput)
     paste_service.py                Clipboard + Ctrl+V simulation
     transcript_store.py             Stores transcripts and minutes PDFs
   features/
-    workflows/         Transcription, TextImprovement, DampfAblassen, EmojiText, Protokoll
+    workflows/         Transcription, TextImprovement, DampfAblassen, EmojiText, Protokoll, Notiz
     tray/              System tray icon (pystray)
     ui/                Main window + settings window (customtkinter)
   requirements.txt
@@ -106,7 +115,11 @@ Available models: tiny, base, small (default, recommended), medium, large-v3.
 
 See [../docs/local-models.en.md](../docs/local-models.en.md) for details.
 
-## Saved transcripts
+## Local AI for writing
+
+In Settings, choose OpenAI or your own compatible server for text processing. For example, use LM Studio on the same computer at `http://localhost:1234/v1`. When transcription and text processing both run locally, dictation, writing workflows and minutes work offline without an OpenAI key. Connecting to a compatible server on another computer sends the text to that server.
+
+## Saved transcripts and recordings
 
 All workflow outputs are automatically saved as a `.txt` file:
 
@@ -114,14 +127,14 @@ All workflow outputs are automatically saved as a `.txt` file:
 %LOCALAPPDATA%\Blitzdiktat\Transkriptionen\
 ```
 
-Minutes outputs are additionally saved as a formatted `.pdf` in the same folder. Files older than 14 days are cleaned up automatically.
+Minutes also get a formatted PDF with the same result identifier. Finished WAV recordings are stored under `%LOCALAPPDATA%\Blitzdiktat\Audioaufnahmen`. Recordings, transcripts and minutes PDFs are automatically cleaned up after 14 days.
 
 ## Privacy
 
 ```
 Local transcription:    Your PC → faster-whisper on the device (no network)
 Online transcription:   Your PC → OpenAI Audio Transcriptions API
-Text rewriting:         Your PC → OpenAI Chat Completions API
+Text rewriting:         Your PC → OpenAI or the configured compatible server
 ```
 
 No backend of our own. The API key is stored in the Windows Credential Manager.

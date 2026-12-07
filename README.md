@@ -6,7 +6,7 @@
 
 Sprache rein. Text raus. — Diktier- und Schreibassistent für **Windows, Android und macOS**.
 
-Blitzdiktat nimmt Sprache auf, transkribiert sie (lokal, wo immer möglich), verbessert den Text auf Wunsch per LLM und liefert das Ergebnis dorthin, wo es gebraucht wird: ins aktive Fenster, ins Eingabefeld oder in die Zwischenablage.
+Blitzdiktat wandelt Sprache in Text um und fügt ihn auf Wunsch direkt in die Zielanwendung ein. Auf Windows transkribiert Whisper lokal. Für Textüberarbeitung, E-Mail-Lektorat und Besprechungsprotokolle stehen OpenAI und eigene kompatible KI-Server wie LM Studio zur Wahl.
 
 > Privates Projekt von Thorben Meier. Kein gehostetes Backend und kein eingebetteter API-Key. Windows kann für Text-KI auch einen eigenen kompatiblen Server verwenden.
 
@@ -16,9 +16,17 @@ Blitzdiktat nimmt Sprache auf, transkribiert sie (lokal, wo immer möglich), ver
 
 Fertige Pakete gibt es auf der [**Releases-Seite**](https://github.com/Regdar76/Blitzdiktat/releases):
 
-- **Windows:** `Setup-Blitzdiktat-<version>.exe` — Installer mit allen Abhängigkeiten inkl. Whisper-Modell, kein Python nötig (Windows 10/11)
+- **Windows:** [Windows-Installer 2.2.3](https://github.com/Regdar76/Blitzdiktat/releases/tag/win-v2.2.3) für Windows 10/11. Das Paket enthält Whisper Small und benötigt keine Python-Installation.
 - **Android:** `Blitzdiktat-Android-<version>.apk` — signierte APK (Android 8.0+)
 - **macOS:** aktuell Build aus dem Quellcode — siehe [BlitztextMac/README.md](BlitztextMac/README.md)
+
+## Neuerungen in Windows 2.2.3
+
+- **Lokale Text-KI:** Text verbessern, E-Mails überarbeiten und Protokolle mit LM Studio oder einem eigenen kompatiblen Server erstellen. Wenn Whisper und der KI-Server auf demselben Rechner laufen, funktioniert das ohne Internet und OpenAI-Schlüssel.
+- **Notizfenster und E-Mail-Lektor:** Mit `Strg+Umschalt+N` diktieren oder vorhandenen Text einfügen. Anschließend lässt er sich korrigieren, umformulieren oder als E-Mail entwerfen und als TXT oder PDF exportieren.
+- **Protokolle und Diktat:** Lange Besprechungen werden abschnittsweise verarbeitet. Der Import unterstützt UTF-16-Textdateien. Ein laufendes Diktat behält sein Zielfenster, und fertige Aufnahmen bleiben beim nächsten Diktat erhalten.
+
+[Versionshinweise zu Windows 2.2.3](https://github.com/Regdar76/Blitzdiktat/releases/tag/win-v2.2.3)
 
 ## Die Workflows
 
@@ -29,6 +37,7 @@ Fertige Pakete gibt es auf der [**Releases-Seite**](https://github.com/Regdar76/
 | 🔥 **Blitzdiktat $%&!** | Frust rein → ruhige, sachliche Nachricht raus | ✅ | ✅ | ✅ |
 | 😊 **Blitzdiktat :)** | Text → mit passenden Emojis | ✅ | ✅ | ✅ |
 | 📋 **Blitzdiktat Protokoll** | Besprechung → strukturiertes Protokoll (+ PDF) | ✅ | ✅ | — |
+| 📝 **Blitzdiktat Notiz** | Diktieren, Text überarbeiten und E-Mails entwerfen | ✅ | — | — |
 
 Textüberarbeitung erfordert eine konfigurierte Text-KI. Windows unterstützt OpenAI und eigene kompatible Server, Android und macOS nutzen OpenAI.
 
@@ -42,10 +51,10 @@ Textüberarbeitung erfordert eine konfigurierte Text-KI. Windows unterstützt Op
 
 ## Gemeinsame Prinzipien
 
-- **Lokal zuerst:** Das reine Diktat läuft auf allen Plattformen ohne API-Key und ohne Cloud — Windows/macOS mit Whisper-Modellen auf dem Gerät, Android mit der On-Device-Spracherkennung des Systems.
+- **Lokales Diktat:** Windows und macOS können mit einem installierten Whisper-Modell ohne API-Key diktieren. Im aktuellen Android-Quellcode erfordert die geräteinterne Erkennung Android 12 oder neuer, einen unterstützten Dienst und ein passendes Sprachpaket. Online-Erkennung ist dort eine ausdrückliche Einstellung.
 - **Datenfluss:** Die App spricht direkt mit dem gewählten Anbieter. Auf Android kann der Systemdienst Audio online verarbeiten, wenn diese Option in den Einstellungen freigegeben ist.
 - **Keys sicher verwahrt:** Windows Credential Manager / Android Keystore (EncryptedSharedPreferences) / macOS Keychain.
-- **Ergebnisse lokal gespeichert:** Transkripte (und Protokoll-PDFs) landen im App-Speicher und werden nach 14 Tagen automatisch bereinigt.
+- **Verlauf:** Windows und Android speichern Transkripte und Protokoll-PDFs lokal. Windows bewahrt auch fertige WAV-Aufnahmen auf. Diese Dateien werden nach 14 Tagen automatisch bereinigt.
 - **Vokabular:** Eigennamen und Fachbegriffe lassen sich hinterlegen und werden automatisch dazugelernt, damit sie korrekt geschrieben werden (Windows + Android).
 
 ```
