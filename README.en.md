@@ -6,7 +6,7 @@
 
 Speech in. Text out. — Dictation and writing assistant for **Windows, Android and macOS**.
 
-Blitzdiktat records speech, transcribes it (locally wherever possible), refines the text on demand via an LLM, and delivers the result wherever it's needed: into the active window, into the input field, or onto the clipboard.
+Blitzdiktat turns speech into text and can insert it directly into the target app. On Windows, Whisper transcribes on the device. Text editing, email proofreading and meeting minutes can use OpenAI or a compatible server such as LM Studio.
 
 > Private project by Thorben Meier. No hosted backend or embedded API key. On Windows, writing workflows also support a compatible server of your choice.
 
@@ -16,9 +16,17 @@ Blitzdiktat records speech, transcribes it (locally wherever possible), refines 
 
 Ready-made packages are available on the [**Releases page**](https://github.com/Regdar76/Blitzdiktat/releases):
 
-- **Windows:** `Setup-Blitzdiktat-<version>.exe` — installer with all dependencies including the Whisper model, no Python required (Windows 10/11)
+- **Windows:** [Windows installer 2.2.3](https://github.com/Regdar76/Blitzdiktat/releases/tag/win-v2.2.3) for Windows 10/11. It includes Whisper Small and requires no Python installation.
 - **Android:** `Blitzdiktat-Android-<version>.apk` — signed APK (Android 8.0+)
 - **macOS:** currently built from source — see [BlitztextMac/README.md](BlitztextMac/README.en.md)
+
+## What's new in Windows 2.2.3
+
+- **Local AI for writing:** Refine text, edit emails and create minutes with LM Studio or a compatible server of your choice. When Whisper and the AI server both run on the same PC, these workflows work offline without an OpenAI key.
+- **Notes window and email editor:** Press `Ctrl+Shift+N` to dictate or paste text. Proofread it, rewrite it or draft an email, then export the result as TXT or PDF.
+- **Minutes and dictation:** Long meetings are processed in sections. Text imports support UTF-16. Dictation keeps its original target window, and finished recordings survive the next dictation.
+
+[Windows 2.2.3 release notes](https://github.com/Regdar76/Blitzdiktat/releases/tag/win-v2.2.3)
 
 ## The Workflows
 
@@ -29,6 +37,7 @@ Ready-made packages are available on the [**Releases page**](https://github.com/
 | 🔥 **Blitzdiktat $%&!** | Frustration in → calm, factual message out | ✅ | ✅ | ✅ |
 | 😊 **Blitzdiktat :)** | Text → with fitting emojis | ✅ | ✅ | ✅ |
 | 📋 **Blitzdiktat Protokoll** | Meeting → structured minutes (+ PDF) | ✅ | ✅ | — |
+| 📝 **Blitzdiktat Notiz** | Dictate, edit text and draft emails | ✅ | — | — |
 
 Text rewriting requires a configured provider. Windows supports OpenAI and compatible servers. Android and macOS use OpenAI.
 
@@ -42,10 +51,10 @@ Text rewriting requires a configured provider. Windows supports OpenAI and compa
 
 ## Shared Principles
 
-- **Local first:** Plain dictation runs on all platforms without an API key and without the cloud — Windows/macOS with Whisper models on the device, Android with the system's on-device speech recognition.
+- **Local dictation:** Windows and macOS can dictate with an installed Whisper model without an API key. In the current Android source, on-device recognition requires Android 12 or later, a supported service and the appropriate language pack. Online recognition requires an explicit setting.
 - **Data flow:** The app connects directly to the selected provider. On Android, the system speech service may process audio online if the option is enabled in Settings.
 - **Keys kept securely:** Windows Credential Manager / Android Keystore (EncryptedSharedPreferences) / macOS Keychain.
-- **Results stored locally:** Transcripts (and minutes PDFs) end up in the app's storage and are automatically cleaned up after 14 days.
+- **History:** Windows and Android save transcripts and minutes PDFs locally. Windows also keeps completed WAV recordings. These files are automatically cleaned up after 14 days.
 - **Vocabulary:** Proper names and technical terms can be stored and are learned automatically so they're spelled correctly (Windows + Android).
 
 ```

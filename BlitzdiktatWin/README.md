@@ -4,6 +4,8 @@
 
 Windows-Version von [Blitzdiktat](../README.md) — gleiche Idee, gleiche Workflows, native Windows-Erfahrung über das System-Tray.
 
+Den [Windows-Installer](https://github.com/Regdar76/Blitzdiktat/releases/tag/win-v2.2.3) gibt es mit Whisper Small. Zum Installieren ist kein Python nötig. Die [Versionshinweise zu 2.2.3](https://github.com/Regdar76/Blitzdiktat/releases/tag/win-v2.2.3) listen die Korrekturen für Diktat, Datenerhalt und Protokolle auf.
+
 ## Was es macht
 
 | Workflow | Tastenkürzel (Standard) | Beschreibung |
@@ -166,7 +168,7 @@ Alle Workflow-Ausgaben werden automatisch als `.txt`-Datei gespeichert:
 %LOCALAPPDATA%\Blitzdiktat\Transkriptionen\
 ```
 
-Protokoll-Ausgaben werden zusätzlich als formatiertes `.pdf` im selben Ordner gespeichert. Dateien, die älter als 14 Tage sind, werden automatisch bereinigt.
+Protokolle werden zusätzlich als formatierte PDF-Datei mit derselben Ergebniskennung gespeichert. Fertige WAV-Aufnahmen liegen unter `%LOCALAPPDATA%\Blitzdiktat\Audioaufnahmen`. Aufnahmen, Transkripte und Protokoll-PDFs werden nach 14 Tagen automatisch bereinigt.
 
 ## Datenschutz
 
