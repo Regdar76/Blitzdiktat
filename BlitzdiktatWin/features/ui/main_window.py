@@ -86,11 +86,11 @@ class MainWindow:
     def quit(self) -> None:
         self._root.after(0, self._do_quit)
 
-    def call_when_running(self, callback) -> None:
+    def call_when_running(self, callback, *, delay_ms: int = 0) -> None:
         """Führt ``callback`` aus, sobald die Hauptschleife läuft (Aufruf aus dem Hauptthread).
         Für alles, was danach aus Nebenthreads auf das Fenster zugreift: Vor der Hauptschleife
         weist Tk solche Aufrufe nach einer Sekunde ab."""
-        self._root.after(0, callback)
+        self._root.after(delay_ms, callback)
 
     def _do_quit(self) -> None:
         # Der Entwurf der Notiz wird verzögert gespeichert – vor dem Beenden nachholen.
@@ -395,7 +395,6 @@ class MainWindow:
         )
         if not path:
             return
-        self._app.capture_target_window()
         self._app.import_file_for_protokoll(path)
 
     def _on_workflow_click(self, wtype: WorkflowType) -> None:
@@ -405,7 +404,6 @@ class MainWindow:
         elif wf and wf.workflow_type == wtype and wf.state.phase == WorkflowPhase.PROCESSING:
             self._app.reset_workflow()          # Klick auf die laufende Kachel bricht ab
         else:
-            self._app.capture_target_window()
             self._app.start_workflow(wtype)
 
     def _open_recordings_folder(self) -> None:

@@ -2,14 +2,16 @@
 
 > 🌐 **Deutsch** · [English](privacy.en.md)
 
-Blitzdiktat hat auf keiner Plattform ein eigenes Backend. Bei Online-Workflows sendet das Gerät Daten direkt an OpenAI:
+Blitzdiktat betreibt kein Backend. Wenn OpenAI für die Verarbeitung gewählt ist, sendet das Gerät Daten direkt an OpenAI.
 
-- Audio bei der Online-Transkription (nur Windows, optional)
+- Audio bei der Online-Transkription unter Windows oder macOS
 - transkribierten oder eingegebenen Text bei den Schreib-Workflows
 - hinterlegte Begriffe (Vokabular) und Prompt-Kontext, falls konfiguriert
 - Ergebnis-Texte für das automatische Vokabular-Lernen (Begriffs-Extraktion); beim rein lokalen Diktat wird das übersprungen — dort verlässt nichts das Gerät
 
-Nur die **Transkription** kann lokal laufen (Windows: `faster-whisper`, Android: Geräte-Spracherkennung, macOS: WhisperKit). Jeder Workflow, der Text umschreibt oder verbessert, braucht OpenAI und kann nicht vollständig offline laufen.
+Die lokale Transkription verwendet unter Windows Faster Whisper und unter macOS WhisperKit. **Windows** kann für die Textverarbeitung und das Vokabularlernen statt OpenAI einen eigenen kompatiblen Server verwenden. Läuft dieser Server auf demselben Rechner, bleibt der Text dort. Bei einem Server auf einem anderen Rechner wird der Text dorthin übertragen.
+
+**Android** verwendet standardmäßig die geräteinterne Spracherkennung. Sie setzt Android 12 oder neuer, einen unterstützten Erkennungsdienst und ein verfügbares Sprachpaket voraus. Wenn „Online-Spracherkennung erlauben“ aktiviert ist, kann der Android-Sprachdienst das Audio online verarbeiten. Diese Einstellung gilt auch für die Diktat-Tastatur. Die Textüberarbeitung verwendet weiterhin OpenAI.
 
 API-Nutzung, Kosten und Datenhandling laufen über das eigene OpenAI-Konto.
 
@@ -20,7 +22,7 @@ API-Nutzung, Kosten und Datenhandling laufen über das eigene OpenAI-Konto.
 - OpenAI-Key im Windows Credential Manager
 - Einstellungen in `%APPDATA%\Blitzdiktat\settings.json` (Klartext-JSON — keine Geheimnisse in Prompts/Kontext-Felder schreiben)
 - Whisper-Modelle in `%APPDATA%\Blitzdiktat\whisper_models\`
-- temporäre Audiodateien in `%TEMP%` während der Verarbeitung (werden am Workflow-Ende gelöscht)
+- fertige WAV-Aufnahmen in `%LOCALAPPDATA%\Blitzdiktat\Audioaufnahmen`, automatische Bereinigung nach 14 Tagen; beim Deinstallieren bleiben sie ohne ausdrückliche Löschbestätigung erhalten
 - Transkripte (`.txt`) und Protokoll-PDFs in `%LOCALAPPDATA%\Blitzdiktat\Transkriptionen\`, automatische Bereinigung nach 14 Tagen
 - Gelerntes Vokabular in `%APPDATA%\Blitzdiktat\vocabulary.json`
 

@@ -23,7 +23,7 @@ Current versions: see [Releases](https://github.com/Regdar76/Blitzdiktat/release
 - Make the first launch clearer, especially feedback during the model download
 - Improve credential setup, validation, and recovery
 - Sharpen provider boundaries so OpenAI and local transcription are cleanly interchangeable
-- Local text rewriting so the writing workflows can also run offline
+- Process long minutes in sections with local text AI and consolidate the results
 - Protokoll: speaker recognition, automatic language detection, custom templates
 - Checksum verification for downloaded Whisper models
 - Installer maintenance (Inno Setup is included, releases as needed)

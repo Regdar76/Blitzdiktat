@@ -8,7 +8,7 @@ Speech in. Text out. — Dictation and writing assistant for **Windows, Android 
 
 Blitzdiktat records speech, transcribes it (locally wherever possible), refines the text on demand via an LLM, and delivers the result wherever it's needed: into the active window, into the input field, or onto the clipboard.
 
-> Private project by Thorben Meier. No hosted backend, no embedded API key — all LLM workflows run with your own OpenAI key (BYO key).
+> Private project by Thorben Meier. No hosted backend or embedded API key. On Windows, writing workflows also support a compatible server of your choice.
 
 ![Blitzdiktat for Windows — local dictation](docs/screenshots/local-mode.png)
 
@@ -30,7 +30,7 @@ Ready-made packages are available on the [**Releases page**](https://github.com/
 | 😊 **Blitzdiktat :)** | Text → with fitting emojis | ✅ | ✅ | ✅ |
 | 📋 **Blitzdiktat Protokoll** | Meeting → structured minutes (+ PDF) | ✅ | ✅ | — |
 
-All workflows except plain Blitzdiktat require an OpenAI key (`gpt-4o-mini` / `gpt-4o`, models can be overridden).
+Text rewriting requires a configured provider. Windows supports OpenAI and compatible servers. Android and macOS use OpenAI.
 
 ## The Three Apps
 
@@ -43,15 +43,15 @@ All workflows except plain Blitzdiktat require an OpenAI key (`gpt-4o-mini` / `g
 ## Shared Principles
 
 - **Local first:** Plain dictation runs on all platforms without an API key and without the cloud — Windows/macOS with Whisper models on the device, Android with the system's on-device speech recognition.
-- **No backend:** For LLM workflows, the device talks directly to the OpenAI API. There is no intermediate server.
+- **Data flow:** The app connects directly to the selected provider. On Android, the system speech service may process audio online if the option is enabled in Settings.
 - **Keys kept securely:** Windows Credential Manager / Android Keystore (EncryptedSharedPreferences) / macOS Keychain.
 - **Results stored locally:** Transcripts (and minutes PDFs) end up in the app's storage and are automatically cleaned up after 14 days.
 - **Vocabulary:** Proper names and technical terms can be stored and are learned automatically so they're spelled correctly (Windows + Android).
 
 ```
 Local transcription:    Device → Whisper/device recognition on the device (no network)
-Online transcription:   Device → OpenAI Audio Transcriptions API (Windows only, optional)
-Text workflows:         Device → OpenAI Chat Completions API
+Online transcription:   Device → OpenAI (Windows, macOS) or the Android system speech service (opt-in)
+Text workflows:         Device → OpenAI or a compatible server of your choice (Windows)
 ```
 
 Before using with sensitive content: read [docs/privacy.md](docs/privacy.en.md).

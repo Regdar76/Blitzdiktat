@@ -6,6 +6,7 @@ Or via:    run.bat
 """
 
 import os
+import sys
 import threading
 import time
 
@@ -155,5 +156,26 @@ def main() -> None:
     shutdown(app_state, tray, tray_thread)
 
 
+def smoke_test() -> None:
+    """Prüft die gebündelte Oberfläche und Spracherkennung mit einem leeren Profil."""
+    from tempfile import TemporaryDirectory
+    from keyring import set_keyring
+    from keyring.backends.null import Keyring
+    from services.local_transcription_service import AVAILABLE, _vad_ready
+
+    set_keyring(Keyring())
+    with TemporaryDirectory(prefix="blitzdiktat-smoke-") as profile:
+        os.environ["APPDATA"] = os.path.join(profile, "roaming")
+        os.environ["LOCALAPPDATA"] = os.path.join(profile, "local")
+        if not AVAILABLE or not _vad_ready():
+            raise RuntimeError("Lokale Spracherkennung oder Sprechpausenerkennung fehlt im Paket.")
+        window = MainWindow(AppState())
+        window.call_when_running(window.quit, delay_ms=200)
+        window.mainloop()
+
+
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--smoke-test"]:
+        smoke_test()
+    else:
+        main()

@@ -3,23 +3,16 @@ package de.blitzdiktat.android.speech
 
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 
 /**
- * Diktat über die Spracherkennung von Android (SpeechRecognizer).
- *
- * Erst wird offline erkannt (EXTRA_PREFER_OFFLINE) — privat, ohne API-Key.
- * Liefert die Offline-Erkennung jedoch kein Ergebnis (z. B. weil auf dem Gerät
- * kein deutsches Offline-Sprachpaket installiert ist — häufig bei Xiaomi/MIUI),
- * wird automatisch einmal online nachversucht, statt nur "Keine Aufnahme
- * erkannt" zu melden. Im Online-Fallback verlässt das Audio das Gerät (Google).
- *
- * continuous = true (Protokoll-Modus): nach jedem finalen Ergebnis wird die
- * Erkennung automatisch neu gestartet, bis stop() aufgerufen wird — so lassen
- * sich längere Besprechungen am Stück aufnehmen.
+ * Standardmäßig nur der Android-Dienst für geräteinterne Erkennung. Der
+ * allgemeine Systemdienst kann Audio online verarbeiten und wird nur nach
+ * ausdrücklicher Freigabe gewählt.
  */
 class DictationEngine(private val context: Context) {
 
@@ -38,27 +31,46 @@ class DictationEngine(private val context: Context) {
     private var continuous = false
     private var stopping = false
     private var language = "de-DE"
-    // Erst offline versuchen; nach einem ergebnislosen Offline-Versuch wird auf
-    // false geschaltet und online nachversucht.
-    private var preferOffline = true
     private val segments = mutableListOf<String>()
 
     val isActive: Boolean get() = recognizer != null
 
-    fun start(listener: Listener, continuous: Boolean = false, language: String = "de-DE") {
+    fun start(
+        listener: Listener,
+        continuous: Boolean = false,
+        language: String = "de-DE",
+        allowOnline: Boolean = false,
+    ) {
         if (recognizer != null) return
-        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-            listener.onError("Keine Spracherkennung auf diesem Gerät verfügbar.")
+        val rec = try {
+            if (allowOnline) {
+                if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+                    listener.onError("Keine Spracherkennung auf diesem Gerät verfügbar.")
+                    return
+                }
+                SpeechRecognizer.createSpeechRecognizer(context)
+            } else {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+                    !SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+                ) {
+                    listener.onError(
+                        "Geräteinterne Spracherkennung ist nicht verfügbar. " +
+                            "Prüfe das Sprachpaket oder erlaube die Online-Erkennung in den Einstellungen.",
+                    )
+                    return
+                }
+                SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+            }
+        } catch (_: IllegalStateException) {
+            listener.onError("Der gewählte Spracherkennungsdienst konnte nicht gestartet werden.")
             return
         }
         this.listener = listener
         this.continuous = continuous
         this.stopping = false
         this.language = language
-        this.preferOffline = true
         segments.clear()
 
-        val rec = SpeechRecognizer.createSpeechRecognizer(context)
         recognizer = rec
         rec.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {}
@@ -71,42 +83,20 @@ class DictationEngine(private val context: Context) {
             override fun onEndOfSpeech() {}
 
             override fun onError(error: Int) {
-                // Fehlercodes, die "offline nicht möglich / nichts erkannt" bedeuten.
-                val noResult = error == SpeechRecognizer.ERROR_NO_MATCH ||
-                    error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ||
-                    error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ||
-                    error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED
-                when {
-                    // Offline lieferte (noch) nichts → einmalig online nachversuchen.
-                    // Greift bei fehlendem Offline-Sprachpaket (häufig auf MIUI).
-                    !stopping && preferOffline && noResult && segments.isEmpty() -> {
-                        preferOffline = false
-                        restart()
-                    }
-
-                    // Stille/kein Treffer: im Protokoll-Modus einfach weiterlauschen
-                    !stopping && continuous &&
-                        (error == SpeechRecognizer.ERROR_NO_MATCH ||
-                            error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) -> restart()
-
-                    error == SpeechRecognizer.ERROR_NO_MATCH ||
-                        error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> finish()
-
-                    error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
-                        this@DictationEngine.listener?.onError("Mikrofon-Berechtigung fehlt.")
-                        cleanup()
-                    }
-
-                    else -> {
-                        if (!stopping) {
-                            this@DictationEngine.listener?.onError("Spracherkennung fehlgeschlagen (Code $error).")
-                        }
-                        finish()
-                    }
+                if (recognizer !== rec) return
+                when (error) {
+                    SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
+                        if (!stopping && continuous) restart() else finish()
+                    SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE, SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ->
+                        fail("Spracherkennung für $language nicht verfügbar. Prüfe das Sprachpaket.")
+                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
+                        fail("Mikrofon-Berechtigung fehlt.")
+                    else -> fail("Spracherkennung fehlgeschlagen (Code $error).")
                 }
             }
 
             override fun onPartialResults(partialResults: Bundle?) {
+                if (recognizer !== rec) return
                 val text = partialResults
                     ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     ?.firstOrNull()
@@ -116,6 +106,7 @@ class DictationEngine(private val context: Context) {
             }
 
             override fun onResults(results: Bundle?) {
+                if (recognizer !== rec) return
                 val text = results
                     ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     ?.firstOrNull()
@@ -123,11 +114,6 @@ class DictationEngine(private val context: Context) {
                 if (!text.isNullOrEmpty()) {
                     segments.add(text)
                     this@DictationEngine.listener?.onSegment(text, accumulated())
-                } else if (!stopping && preferOffline && segments.isEmpty()) {
-                    // Offline lieferte ein leeres Ergebnis → einmalig online nachversuchen.
-                    preferOffline = false
-                    restart()
-                    return
                 }
                 if (continuous && !stopping) restart() else finish()
             }
@@ -157,13 +143,22 @@ class DictationEngine(private val context: Context) {
 
     private fun finish() {
         val result = accumulated()
+        val callback = listener
         cleanup()
-        listener?.onFinished(result)
+        callback?.onFinished(result)
+    }
+
+    private fun fail(message: String) {
+        val callback = listener
+        cleanup()
+        callback?.onError(message)
     }
 
     private fun cleanup() {
-        recognizer?.destroy()
+        val active = recognizer
         recognizer = null
+        listener = null
+        active?.destroy()
     }
 
     private fun buildIntent(): Intent =
@@ -174,8 +169,6 @@ class DictationEngine(private val context: Context) {
             )
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, language)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            // Erst offline (privat); nach ergebnislosem Offline-Versuch online.
-            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, preferOffline)
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
             // Großzügige Stille-Timeouts, damit der Recognizer bei kurzen
             // Denkpausen nicht sofort abschließt. Es sind Best-Effort-Hinweise

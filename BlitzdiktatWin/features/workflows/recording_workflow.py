@@ -71,7 +71,7 @@ class RecordingWorkflow(BaseWorkflow):
     def reset(self) -> None:
         if self._recorder.is_recording:
             self._recorder.stop_recording()
-        self._recorder.discard_recording()
+            self._recorder.discard_recording()
         self._set_phase(WorkflowPhase.IDLE)
 
     @property
@@ -103,6 +103,7 @@ class RecordingWorkflow(BaseWorkflow):
                 self._backend, self._local_model,
             )
 
+            self._require_speech(raw)
             # Schreibweisen aus dem Vokabular durchsetzen – vor der Verarbeitung (damit
             # die Text-KI schon die richtigen Namen sieht) und danach (falls sie sie ändert).
             raw = vocabulary_service.apply(raw, own_terms=self._transcribe_terms())
@@ -115,6 +116,11 @@ class RecordingWorkflow(BaseWorkflow):
             self._emit_output(result)
         except Exception as e:
             self._fail(e, raw)
+
+    @staticmethod
+    def _require_speech(raw: str) -> None:
+        if not raw.strip():
+            raise ValueError("Keine Sprache erkannt.")
 
     def _fail(self, error: Exception, raw: str = "") -> None:
         """Meldet den Fehler. Die Aufnahme bleibt erhalten (wie bei Erfolg, 14 Tage). War die

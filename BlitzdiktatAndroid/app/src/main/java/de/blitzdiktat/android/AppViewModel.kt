@@ -12,6 +12,7 @@ import de.blitzdiktat.android.llm.OpenAiClient
 import de.blitzdiktat.android.pdf.ProtocolPdf
 import de.blitzdiktat.android.speech.DictationEngine
 import de.blitzdiktat.android.workflows.WorkflowType
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -28,6 +29,7 @@ data class UiState(
     val liveText: String = "",
     val resultText: String = "",
     val errorText: String = "",
+    val failedInput: String? = null,
     /** Gespeicherte Protokoll-PDF des aktuellen Ergebnisses, falls vorhanden. */
     val pdfFile: File? = null,
 )
@@ -115,6 +117,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             // fürs Protokoll.
             continuous = true,
             language = AppSettings.dictationLanguage(ctx),
+            allowOnline = AppSettings.allowsOnlineSpeech(ctx),
         )
     }
 
@@ -137,6 +140,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         process(WorkflowType.PROTOKOLL, text)
     }
 
+    fun retryProcessing() {
+        val current = _state.value
+        if (current.phase != Phase.ERROR) return
+        val type = current.activeWorkflow ?: return
+        val text = current.failedInput ?: return
+        process(type, text)
+    }
+
     private fun process(type: WorkflowType, text: String) {
         if (type == WorkflowType.TRANSCRIPTION) {
             _state.value = _state.value.copy(
@@ -152,6 +163,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             phase = Phase.PROCESSING,
             statusText = "Wird verarbeitet …",
             liveText = text,
+            errorText = "",
+            failedInput = null,
         )
         viewModelScope.launch {
             try {
@@ -165,15 +178,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     phase = Phase.DONE, statusText = "Fertig.", resultText = result, pdfFile = pdf,
                 )
                 learnVocabularyInBackground(result)
-            } catch (e: LlmException) {
-                _state.value = _state.value.copy(
-                    phase = Phase.ERROR,
-                    errorText = e.message ?: "Unbekannter Fehler",
-                )
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
+                val message = if (e is LlmException) e.message ?: "Unbekannter Fehler"
+                    else "Unerwarteter Fehler: ${e.message}"
                 _state.value = _state.value.copy(
                     phase = Phase.ERROR,
-                    errorText = "Unerwarteter Fehler: ${e.message}",
+                    errorText = message,
+                    failedInput = text,
                 )
             }
         }

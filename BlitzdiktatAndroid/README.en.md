@@ -47,9 +47,10 @@ Workflows: Blitzdiktat (local, no key), Blitzdiktat+, $%&!, :) and Protokoll
 ## Technology
 
 - Kotlin + Jetpack Compose (app), classic Views (keyboard)
-- Dictation: `SpeechRecognizer` with `EXTRA_PREFER_OFFLINE` — uses the
-  device's on-device recognition (offline on current devices; if needed, load
-  the matching offline language pack under Settings → System → Language)
+- Dictation: uses on-device recognition by default (Android 12 or later, with a
+  supported service and the appropriate language pack). On older or unsupported
+  devices, users can allow online speech recognition in Settings. In that mode
+  the system speech service may process audio online.
 - LLM: OpenAI Chat Completions via OkHttp, models like on Windows
   (`gpt-4o-mini` / `gpt-4o`, overridable in the settings)
 - Key storage: `EncryptedSharedPreferences` (AES-256, Android Keystore)

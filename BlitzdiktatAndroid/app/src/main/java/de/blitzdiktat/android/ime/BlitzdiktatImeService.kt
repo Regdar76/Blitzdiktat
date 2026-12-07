@@ -35,6 +35,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
@@ -280,6 +281,7 @@ class BlitzdiktatImeService : InputMethodService() {
             // Loslassen (stopDictation).
             continuous = true,
             language = AppSettings.dictationLanguage(this),
+            allowOnline = AppSettings.allowsOnlineSpeech(this),
         )
     }
 
@@ -302,10 +304,18 @@ class BlitzdiktatImeService : InputMethodService() {
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: LlmException) {
-                status(e.message ?: "Fehler.")
             } catch (e: Exception) {
-                status("Unerwarteter Fehler: ${e.message}")
+                val message = if (e is LlmException) e.message ?: "Fehler."
+                    else "Unerwarteter Fehler: ${e.message}"
+                val saved = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val dir = TranscriptStore.dir(this@BlitzdiktatImeService)
+                        TranscriptStore.saveTranscript(dir, text, "${workflow.displayName} (Rohtext)")
+                    }.isSuccess
+                }
+                if (session == inputSession) {
+                    status(if (saved) "$message Rohtext im Verlauf gespeichert." else message)
+                }
             }
         }
     }

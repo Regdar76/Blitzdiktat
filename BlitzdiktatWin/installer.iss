@@ -6,7 +6,7 @@
 ; ============================================================================
 
 #define AppName      "Blitzdiktat"
-#define AppVersion   "2.2.2"
+#define AppVersion   "2.2.3"
 #define AppPublisher "Thorben Meier"
 #define AppURL       "https://github.com/Regdar76/Blitzdiktat"
 #define AppExeName   "Blitzdiktat.exe"
@@ -75,7 +75,7 @@ Source: "{#DistDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs cr
 
 ; Whisper-Small-Modell vorab einbündeln (in AppData des Nutzers ablegen)
 Source: "dist\whisper_models\*"; DestDir: "{userappdata}\Blitzdiktat\whisper_models"; \
-    Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
+    Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist uninsneveruninstall
 
 [Icons]
 ; Startmenü
@@ -98,12 +98,6 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; \
 ; Laufende Instanz vor Deinstallation beenden (zusätzlich schon in CurUninstallStepChanged,
 ; bevor die lokale KI entfernt wird – [UninstallRun] läuft erst danach).
 Filename: "taskkill.exe"; Parameters: "/f /im {#AppExeName}"; Flags: runhidden; RunOnceId: "KillBlitzdiktat"
-
-[UninstallDelete]
-; Nutzerdaten im AppData-Ordner NICHT löschen (API-Keys bleiben erhalten)
-; Audioaufnahmen sind sensibel und werden immer entfernt — sie liegen unter
-; %LOCALAPPDATA%\Blitzdiktat\Audioaufnahmen (nicht {userappdata}\recordings)
-Type: filesandordirs; Name: "{localappdata}\Blitzdiktat\Audioaufnahmen"
 
 ; Lokale KI (LM Studio + Gemma 4 E2B): eigener Baustein mit Aufgabe, Downloads
 ; und Einrichtung. Muss vor dem [Code]-Abschnitt unten eingebunden werden.
@@ -251,8 +245,7 @@ end;
 // ── Deinstallation: Nutzer fragen ob alle App-Daten gelöscht werden sollen ──
 // Es gibt zwei Datenorte:
 //   {userappdata}\Blitzdiktat   – Einstellungen, Whisper-Modelle
-//   {localappdata}\Blitzdiktat  – Transkriptionen, Protokoll-PDFs
-//     (Audioaufnahmen darunter werden via [UninstallDelete] immer entfernt)
+//   {localappdata}\Blitzdiktat  – Audioaufnahmen, Entwurf, Transkriptionen und Protokoll-PDFs
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   RoamingPath, LocalPath: String;
@@ -279,7 +272,7 @@ begin
     begin
       Answer := MsgBox(
         'Sollen alle Blitzdiktat-Daten ebenfalls gelöscht werden?' + #13#10 +
-        '(Einstellungen, heruntergeladene Whisper-Modelle, Transkriptionen und Protokolle)' + #13#10#13#10 +
+        '(Einstellungen, Whisper-Modelle, Audioaufnahmen, Notizentwurf, Transkriptionen und Protokolle)' + #13#10#13#10 +
         'Pfade:' + #13#10 +
         RoamingPath + #13#10 +
         LocalPath,

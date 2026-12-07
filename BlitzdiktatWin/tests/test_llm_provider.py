@@ -342,3 +342,26 @@ def test_openai_nutzt_uebergebenes_modell(fake_client, monkeypatch):
     client = fake_client.instances[0]
     assert "base_url" not in client.init
     assert client.calls[0]["model"] == "gpt-4o" and "extra_body" not in client.calls[0]
+
+
+def test_long_minutes_include_all_sections(captured):
+    text = "Abschnitt beginnt. " + ("Besprechung und einzelne Aufgaben. " * 390) + "Letzte Entscheidung."
+    result = run(llm_service.protokoll(text))
+    assert len(captured) >= 3
+    assert "Abschnitt beginnt." in captured[0]["text"]
+    assert "Letzte Entscheidung." in captured[-1]["text"]
+    assert f"Teilprotokoll {len(captured)} von {len(captured)}" in result
+
+
+@pytest.mark.parametrize("provider", ["openai", "custom"])
+def test_truncated_reply_is_not_returned_as_complete(monkeypatch, provider):
+    class TruncatedClient(FakeClient):
+        async def _create(self, **kwargs):
+            msg = SimpleNamespace(content="Nur der erste Punkt")
+            return SimpleNamespace(choices=[SimpleNamespace(message=msg, finish_reason="length")])
+
+    monkeypatch.setattr(llm_service, "AsyncOpenAI", TruncatedClient)
+    monkeypatch.setattr(llm_service, "load_api_key", lambda: "test")
+    llm_service.configure_provider(provider, "", "test-model")
+    with pytest.raises(llm_service.LLMError, match="Längenlimit"):
+        run(llm_service.protokoll("Eine Besprechung"))

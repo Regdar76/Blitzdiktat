@@ -187,6 +187,29 @@ _WEEKDAYS_DE = [
 ]
 
 
+_PROTOCOL_SECTION_CHARS = 6000
+
+
+def _protocol_sections(text: str) -> list[str]:
+    sections = []
+    while len(text) > _PROTOCOL_SECTION_CHARS:
+        end = _PROTOCOL_SECTION_CHARS
+        start = end // 2
+        # Möglichst an einem Satzende trennen, bei langem Fließtext am nächsten Wortende.
+        split = text.rfind(". ", start, end)
+        if split >= 0:
+            end = split + 1
+        else:
+            split = max(text.rfind(" ", start, end), text.rfind("\n", start, end))
+            if split >= 0:
+                end = split
+        sections.append(text[:end].strip())
+        text = text[end:].lstrip()
+    if text.strip():
+        sections.append(text.strip())
+    return sections
+
+
 async def protokoll(text: str, system_prompt: str = "", today: datetime.date | None = None) -> str:
     """system_prompt: eigener Prompt des Nutzers; leer = eingebauter Prompt."""
     today = today or datetime.date.today()
@@ -195,21 +218,29 @@ async def protokoll(text: str, system_prompt: str = "", today: datetime.date | N
     # schreibt das Datum in Klammern dahinter – Modelle verrechnen sich dabei.
     annotated = annotate_dates(text, today)
 
-    if not system_prompt and is_custom():
-        result = await _complete(
-            prompts.protokoll_local_user(annotated, recording_date),
-            prompts.PROTOKOLL_LOCAL_SYSTEM_PROMPT,
-            model=_model_quality, temperature=0.1,
-        )
-    else:
-        hint = f"{prompts.DATE_HINT}\n\n" if annotated != text else ""
-        dated = f"Aufnahmedatum: {recording_date}\n\n{hint}{annotated}"
-        result = await _complete(
-            dated, system_prompt or prompts.PROTOKOLL_SYSTEM_PROMPT,
-            model=_model_quality, temperature=0.2,
-        )
-
-    result = output_cleanup.clean_protocol(result)
+    sections = _protocol_sections(annotated)
+    if not sections:
+        raise LLMError("Kein Text für das Protokoll vorhanden.")
+    results = []
+    for index, section in enumerate(sections, start=1):
+        if not system_prompt and is_custom():
+            result = await _complete(
+                prompts.protokoll_local_user(section, recording_date),
+                prompts.PROTOKOLL_LOCAL_SYSTEM_PROMPT,
+                model=_model_quality, temperature=0.1,
+            )
+        else:
+            hint = f"{prompts.DATE_HINT}\n\n" if annotated != text else ""
+            dated = f"Aufnahmedatum: {recording_date}\n\n{hint}{section}"
+            result = await _complete(
+                dated, system_prompt or prompts.PROTOKOLL_SYSTEM_PROMPT,
+                model=_model_quality, temperature=0.2,
+            )
+        result = output_cleanup.clean_protocol(result)
+        if len(sections) > 1:
+            result = f"## Teilprotokoll {index} von {len(sections)}\n\n{result}"
+        results.append(result)
+    result = "\n\n".join(results)
     if is_custom():
         result += f"\n\n---\n\n{prompts.LOCAL_PROTOCOL_NOTE}"
     return result
@@ -291,7 +322,7 @@ async def _complete(text: str, system_prompt: str, model: str, temperature: floa
             response = await client.chat.completions.create(
                 model=model, messages=messages, temperature=temperature,
             )
-        content = response.choices[0].message.content
+        content = _response_content(response)
 
     content = output_cleanup.strip_reasoning(content or "")
     if not content:
@@ -364,7 +395,19 @@ async def _complete_custom(messages: list[dict], temperature: float) -> str | No
     except APIStatusError as e:
         detail = (getattr(e, "message", "") or "").strip().replace("\n", " ")
         raise LLMError(f"Eigener KI-Server meldet Fehler {e.status_code}: {detail[:70]}") from e
-    return response.choices[0].message.content
+    return _response_content(response)
+
+
+def _response_content(response) -> str | None:
+    if not response.choices:
+        raise LLMError("Keine Antwort erhalten. Bitte nochmal versuchen.")
+    choice = response.choices[0]
+    if getattr(choice, "finish_reason", None) == "length":
+        raise LLMError(
+            "Die KI-Antwort wurde wegen des Längenlimits abgebrochen. "
+            "Bitte einen kürzeren Abschnitt oder ein Modell mit größerem Kontext verwenden."
+        )
+    return choice.message.content
 
 
 def _build_improvement_prompt(settings) -> str:

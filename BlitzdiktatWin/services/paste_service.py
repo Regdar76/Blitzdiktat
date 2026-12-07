@@ -5,8 +5,9 @@ Clipboard + keyboard simulation for auto-paste on Windows.
 Strategy (in order):
   1. Always write text to clipboard  →  user can always Ctrl+V manually
   2. Find the focused child control inside the target window
-  3a. If it is a standard Win32 edit control  →  WM_PASTE directly (no focus steal)
-  3b. Otherwise  →  AttachThreadInput + SetForegroundWindow + SendInput(Ctrl+V)
+  3a. Edit/RichEdit → replace the selection directly
+  3b. Scintilla → WM_PASTE if the clipboard is ready
+  3c. Otherwise → focus the target and send Ctrl+V if the clipboard is ready
 
 Debug mode: set env var BLITZDIKTAT_DEBUG=1 before launching.
 Log is written to %APPDATA%\Blitzdiktat\debug.log
@@ -49,6 +50,7 @@ _user32.SendMessageW.restype  = ctypes.c_ssize_t
 # ── Win32 constants ────────────────────────────────────────────────────────
 _WM_PASTE         = 0x0302
 _WM_GETTEXTLENGTH = 0x000E
+_EM_GETSEL        = 0x00B0
 _EM_REPLACESEL    = 0x00C2
 _SW_RESTORE       = 9
 _INPUT_KEYBOARD     = 1
@@ -194,14 +196,13 @@ def paste_to_window(hwnd: int, text: str) -> None:
     lc = cls.lower() if focused else ""
 
     # 3a. Edit/RichEdit-family (incl. Windows 11 Notepad) → EM_REPLACESEL inserts
-    #     the text directly into the control. Verified via a text-length delta;
-    #     if nothing was inserted we fall through to the keystroke path.
+    #     the text directly into the control. It may replace a longer selection.
     if focused and lc in _RICHEDIT_CLASSES:
         if _insert_via_replacesel(focused, text):
             _log("paste_to_window: EM_REPLACESEL OK")
             return
         _log("paste_to_window: EM_REPLACESEL had no effect → falling back to Ctrl+V")
-        _attach_focus_paste(hwnd)
+    if not clip_ok:
         return
 
     # 3b. Scintilla (Notepad++) → WM_PASTE (it does not implement EM_REPLACESEL).
@@ -219,17 +220,24 @@ def copy_to_clipboard(text: str) -> None:
     _write_clipboard(text)
 
 
+def _get_selection(hctrl: int) -> tuple[int, int]:
+    start = ctypes.wintypes.DWORD()
+    end = ctypes.wintypes.DWORD()
+    _user32.SendMessageW(hctrl, _EM_GETSEL, ctypes.addressof(start), ctypes.addressof(end))
+    return start.value, end.value
+
+
 def _insert_via_replacesel(hctrl: int, text: str) -> bool:
     """
-    Insert *text* into an Edit/RichEdit control at the caret using
-    EM_REPLACESEL.  Returns True if the control's text length actually grew,
-    so the caller can fall back to a keystroke paste when it didn't.
+    Replace the selection and check the resulting length and caret. A successful
+    replacement can make the text shorter or leave its length unchanged.
 
     EM_REPLACESEL is one of the messages USER32 marshals across process (and
     bitness) boundaries, so the LPARAM string pointer is delivered safely.
     wParam=1 keeps the operation on the control's undo stack.
     """
     before = int(_user32.SendMessageW(hctrl, _WM_GETTEXTLENGTH, 0, 0))
+    selection_before = _get_selection(hctrl)
     # Klassische Eingabefelder brauchen CR+LF; ein einzelnes LF zeigten sie als eine Zeile.
     text = text.replace("\r\n", "\n").replace("\n", "\r\n")
     buf = ctypes.create_unicode_buffer(text)
@@ -238,7 +246,7 @@ def _insert_via_replacesel(hctrl: int, text: str) -> bool:
     after = int(_user32.SendMessageW(hctrl, _WM_GETTEXTLENGTH, 0, 0))
     _log(f"_insert_via_replacesel: text_len={len(text)}, "
          f"control_len {before} → {after}")
-    return after > before
+    return after != before or _get_selection(hctrl) != selection_before
 
 
 # ── Internals ──────────────────────────────────────────────────────────────

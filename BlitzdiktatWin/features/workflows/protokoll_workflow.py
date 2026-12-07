@@ -1,4 +1,5 @@
 # Copyright (c) 2026 Thorben Meier. MIT License.
+import codecs
 import os
 import threading
 
@@ -13,19 +14,22 @@ TEXT_EXTENSIONS  = {".txt", ".md"}
 
 
 def read_text_file(path: str) -> str:
-    """Liest eine Textdatei tolerant: UTF-8 (inkl. BOM), dann cp1252.
-
-    Deutsche .txt-Dateien aus Notepad/Word sind häufig cp1252-kodiert —
-    striktes UTF-8 warf dafür einen UnicodeDecodeError.
-    """
-    for enc in ("utf-8-sig", "cp1252"):
-        try:
-            with open(path, "r", encoding=enc) as f:
-                return f.read()
-        except UnicodeDecodeError:
-            continue
-    with open(path, "r", encoding="utf-8", errors="replace") as f:
-        return f.read()
+    """Liest UTF-8, UTF-16 mit BOM und ältere Windows-Textdateien."""
+    with open(path, "rb") as f:
+        data = f.read()
+    try:
+        if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+            text = data.decode("utf-16")
+        else:
+            try:
+                text = data.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                text = data.decode("cp1252")
+    except UnicodeDecodeError as exc:
+        raise ValueError("Textdatei konnte nicht gelesen werden. Bitte als UTF-8 speichern.") from exc
+    if "\x00" in text:
+        raise ValueError("Datei enthält ungültige Textzeichen. Bitte als UTF-8 speichern.")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 # Rückwärtskompatibler Name; die Prompts liegen gesammelt in services/prompts.py.
@@ -89,6 +93,7 @@ class ProtokollWorkflow(RecordingWorkflow):
                     path, self._language, self._transcribe_terms(),
                     self._backend, self._local_model,
                 )
+                self._require_speech(raw)
                 transcript = raw
             elif ext in TEXT_EXTENSIONS:
                 hint = ""

@@ -96,7 +96,6 @@ class TrayApp:
 
         def _action(wtype: WorkflowType):
             def _cb():
-                self._app_state.capture_target_window()
                 # For tray-launched workflows use toggle mode (click = start, click again = stop)
                 wf = self._app_state.active_workflow
                 if wf and wf.workflow_type == wtype and wf.is_recording:

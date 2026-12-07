@@ -24,7 +24,7 @@ from features.workflows.protokoll_workflow import ProtokollWorkflow
 from services.hotkey_service import HotkeyService
 from services import credentials_service, paste_service, vocabulary_service
 from services.audio_recorder import find_device_index
-from services.transcript_store import save_transcript, save_protocol_as_pdf
+from services.transcript_store import save_transcript, save_protocol_result
 
 
 # ------------------------------------------------------------------
@@ -481,7 +481,6 @@ class AppState:
         # Das läuft still im Hintergrund, die App ist dabei nicht gesperrt.
         self._setup_quiet = False
         self._subscribers: list[AppStateCallback] = []
-        self._target_hwnd: int = 0
         # Empfänger für diktierten Text der Notiz (das Notiz-Fenster); wird aus einem
         # Hintergrund-Thread aufgerufen.
         self.note_listener: Callable[[str], None] | None = None
@@ -563,11 +562,6 @@ class AppState:
     # Workflow management
     # ------------------------------------------------------------------
 
-    def capture_target_window(self) -> None:
-        hwnd = paste_service.get_foreground_hwnd()
-        with self._lock:
-            self._target_hwnd = hwnd
-
     def _processing_blocks_start(self) -> bool:
         """Ein neuer Start würde ein Diktat zerstören, das gerade verarbeitet wird
         (früher brach jeder Tastendruck es stillschweigend ab). Abbrechen geht bewusst
@@ -616,7 +610,7 @@ class AppState:
         self._notify()
         return True
 
-    def start_workflow(self, wtype: WorkflowType) -> None:
+    def start_workflow(self, wtype: WorkflowType, target_hwnd: int | None = None) -> None:
         busy = self.setup_busy()
         if busy:
             self.notification = f"Blitzdiktat richtet sich noch ein – bitte warten. {busy}"
@@ -648,6 +642,8 @@ class AppState:
                 self._notify()
                 return
 
+        if target_hwnd is None:
+            target_hwnd = paste_service.get_foreground_hwnd()
         self._stop_active()
 
         workflow: BaseWorkflow
@@ -705,7 +701,7 @@ class AppState:
         # Workflow-Identität mitgeben: der Callback prüft damit, ob der
         # Output noch vom aktiven Workflow stammt (und nutzt dessen Typ,
         # statt active_workflow zurückzulesen).
-        workflow.on_output = lambda text, wf=workflow: self._on_workflow_output(wf, text)
+        workflow.on_output = lambda text: self._on_workflow_output(workflow, text, target_hwnd)
 
         with self._lock:
             self.active_workflow = workflow
@@ -719,7 +715,7 @@ class AppState:
         if wf:
             wf.stop()
 
-    def import_file_for_protokoll(self, path: str) -> None:
+    def import_file_for_protokoll(self, path: str, target_hwnd: int | None = None) -> None:
         busy = self.setup_busy()
         if busy:
             self.notification = f"Blitzdiktat richtet sich noch ein – bitte warten. {busy}"
@@ -735,6 +731,8 @@ class AppState:
             self.notification = problem
             self._notify()
             return
+        if target_hwnd is None:
+            target_hwnd = paste_service.get_foreground_hwnd()
         self._stop_active()
         s = self.settings
         # Nur die selbst eingetragenen Begriffe: Sie gelten als bestätigt und dürfen den
@@ -754,7 +752,7 @@ class AppState:
         # Workflow-Identität mitgeben: der Callback prüft damit, ob der
         # Output noch vom aktiven Workflow stammt (und nutzt dessen Typ,
         # statt active_workflow zurückzulesen).
-        workflow.on_output = lambda text, wf=workflow: self._on_workflow_output(wf, text)
+        workflow.on_output = lambda text: self._on_workflow_output(workflow, text, target_hwnd)
         with self._lock:
             self.active_workflow = workflow
         workflow.import_file(path)
@@ -924,9 +922,7 @@ class AppState:
             action, wtype, hwnd = self._hotkey_events.get()
             try:
                 if action == "press":
-                    with self._lock:
-                        self._target_hwnd = hwnd
-                    self.start_workflow(wtype)
+                    self.start_workflow(wtype, target_hwnd=hwnd)
                 else:
                     with self._lock:
                         wf = self.active_workflow
@@ -942,9 +938,8 @@ class AppState:
     def _on_workflow_state(self, state: WorkflowState) -> None:
         self._notify()
 
-    def _on_workflow_output(self, wf: BaseWorkflow, text: str) -> None:
+    def _on_workflow_output(self, wf: BaseWorkflow, text: str, hwnd: int = 0) -> None:
         with self._lock:
-            hwnd = self._target_hwnd
             if wf is not self.active_workflow:
                 # Output eines bereits ersetzten/abgebrochenen Workflows —
                 # nicht einfügen, nicht speichern.
@@ -966,17 +961,8 @@ class AppState:
             args=(hwnd, text),
             daemon=True,
         ).start()
-        threading.Thread(
-            target=save_transcript,
-            args=(text, workflow_name),
-            daemon=True,
-        ).start()
-        if wf_type == WorkflowType.PROTOKOLL:
-            threading.Thread(
-                target=save_protocol_as_pdf,
-                args=(text,),
-                daemon=True,
-            ).start()
+        persist = save_protocol_result if wf_type == WorkflowType.PROTOKOLL else save_transcript
+        threading.Thread(target=persist, args=(text, workflow_name), daemon=True).start()
         # Vokabular-Extraktion nutzt die Text-KI (OpenAI oder eigener Server).
         # Beim reinen Blitzdiktat mit lokalem Backend darf nichts das Gerät
         # verlassen — dort überspringen.

@@ -23,7 +23,7 @@ Aktuelle Versionen: siehe [Releases](https://github.com/Regdar76/Blitzdiktat/rel
 - Erster Start klarer machen, v. a. Feedback beim Modell-Download
 - Credential-Setup, -Validierung und -Wiederherstellung verbessern
 - Provider-Grenzen schärfen, damit OpenAI und lokale Transkription sauber austauschbar sind
-- Lokales Text-Rewriting, damit auch die Schreib-Workflows offline laufen können
+- Lange Protokolle mit lokaler Text-KI in Abschnitten verarbeiten und Ergebnisse zusammenführen
 - Protokoll: Sprechererkennung, automatische Spracherkennung, eigene Vorlagen
 - Prüfsummen-Verifikation für heruntergeladene Whisper-Modelle
 - Installer-Pflege (Inno Setup liegt bei, Releases nach Bedarf)

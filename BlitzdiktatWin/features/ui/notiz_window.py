@@ -353,7 +353,6 @@ class NotizWindow(ctk.CTkToplevel):
         if wf and wf.workflow_type == WorkflowType.NOTIZ and wf.is_recording:
             self._app.stop_workflow()
         else:
-            self._app.capture_target_window()
             self._app.start_workflow(WorkflowType.NOTIZ)
 
     # ------------------------------------------------- Einfügen / Kopieren
