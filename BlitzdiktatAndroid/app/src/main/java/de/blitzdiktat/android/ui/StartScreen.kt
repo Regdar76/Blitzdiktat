@@ -77,7 +77,7 @@ fun StartScreen(
             modifier = Modifier.fillMaxWidth(),
         ) { Text("📄 Protokoll aus Textdatei erstellen") }
 
-        StatusSection(state = state, onReset = { viewModel.reset() })
+        StatusSection(state, onReset = viewModel::reset, onRetry = viewModel::retryProcessing)
 
         HorizontalDivider(Modifier.padding(vertical = 8.dp))
         KeyboardSection(context)
@@ -123,7 +123,7 @@ private fun WorkflowCard(
 }
 
 @Composable
-private fun StatusSection(state: UiState, onReset: () -> Unit) {
+private fun StatusSection(state: UiState, onReset: () -> Unit, onRetry: () -> Unit) {
     val context = LocalContext.current
 
     if (state.phase == Phase.PROCESSING) {
@@ -148,6 +148,12 @@ private fun StatusSection(state: UiState, onReset: () -> Unit) {
             Column(Modifier.padding(12.dp)) {
                 Text("Fehler", fontWeight = FontWeight.Bold, color = Color(0xFFB91C1C))
                 Text(state.errorText, color = Color(0xFFB91C1C), fontSize = 14.sp)
+                state.failedInput?.let { raw ->
+                    Text("Rohtext", fontWeight = FontWeight.SemiBold)
+                    Text(raw, fontSize = 14.sp)
+                    OutlinedButton(onClick = { copyToClipboard(context, raw) }) { Text("Rohtext kopieren") }
+                    Button(onClick = onRetry) { Text("Erneut verarbeiten") }
+                }
             }
         }
     }

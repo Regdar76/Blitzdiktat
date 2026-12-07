@@ -2,14 +2,16 @@
 
 > 🌐 [Deutsch](privacy.md) · **English**
 
-Blitzdiktat has no backend of its own on any platform. For online workflows, the device sends data directly to OpenAI:
+Blitzdiktat does not operate a hosted backend. When OpenAI is selected for processing, the device sends data directly to OpenAI.
 
-- audio during online transcription (Windows only, optional)
+- audio during online transcription on Windows or macOS
 - transcribed or entered text in the writing workflows
 - stored terms (vocabulary) and prompt context, if configured
 - result texts for automatic vocabulary learning (term extraction); with purely local dictation this is skipped — nothing leaves the device there
 
-Only **transcription** can run locally (Windows: `faster-whisper`, Android: device speech recognition, macOS: WhisperKit). Any workflow that rewrites or improves text requires OpenAI and cannot run fully offline.
+Local transcription uses Faster Whisper on Windows and WhisperKit on macOS. **Windows** can use a compatible server for text processing and vocabulary learning. Text stays on the computer when the server runs there. If the server runs on another machine, the text is sent to that machine.
+
+**Android** uses on-device speech recognition by default. This requires Android 12 or later, a supported recognition service and an available language pack. When online speech recognition is allowed in Settings, the Android speech service may process audio online. This setting also applies to the dictation keyboard. Text rewriting still uses OpenAI.
 
 API usage, costs and data handling go through your own OpenAI account.
 
@@ -20,7 +22,7 @@ API usage, costs and data handling go through your own OpenAI account.
 - OpenAI key in the Windows Credential Manager
 - settings in `%APPDATA%\Blitzdiktat\settings.json` (plaintext JSON — do not write any secrets into prompt/context fields)
 - Whisper models in `%APPDATA%\Blitzdiktat\whisper_models\`
-- temporary audio files in `%TEMP%` during processing (deleted at the end of the workflow)
+- finished WAV recordings in `%LOCALAPPDATA%\Blitzdiktat\Audioaufnahmen`, automatically removed after 14 days. Uninstalling keeps them unless deletion is explicitly confirmed.
 - transcripts (`.txt`) and minutes PDFs in `%LOCALAPPDATA%\Blitzdiktat\Transkriptionen\`, automatic cleanup after 14 days
 - learned vocabulary in `%APPDATA%\Blitzdiktat\vocabulary.json`
 

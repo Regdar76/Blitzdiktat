@@ -5,8 +5,9 @@ Clipboard + keyboard simulation for auto-paste on Windows.
 Strategy (in order):
   1. Always write text to clipboard  →  user can always Ctrl+V manually
   2. Find the focused child control inside the target window
-  3a. If it is a standard Win32 edit control  →  WM_PASTE directly (no focus steal)
-  3b. Otherwise  →  AttachThreadInput + SetForegroundWindow + SendInput(Ctrl+V)
+  3a. Edit/RichEdit → replace the selection directly
+  3b. Scintilla → WM_PASTE if the clipboard is ready
+  3c. Otherwise → focus the target and send Ctrl+V if the clipboard is ready
 
 Debug mode: set env var BLITZDIKTAT_DEBUG=1 before launching.
 Log is written to %APPDATA%\Blitzdiktat\debug.log
@@ -49,6 +50,7 @@ _user32.SendMessageW.restype  = ctypes.c_ssize_t
 # ── Win32 constants ────────────────────────────────────────────────────────
 _WM_PASTE         = 0x0302
 _WM_GETTEXTLENGTH = 0x000E
+_EM_GETSEL        = 0x00B0
 _EM_REPLACESEL    = 0x00C2
 _SW_RESTORE       = 9
 _INPUT_KEYBOARD     = 1
@@ -194,14 +196,13 @@ def paste_to_window(hwnd: int, text: str) -> None:
     lc = cls.lower() if focused else ""
 
     # 3a. Edit/RichEdit-family (incl. Windows 11 Notepad) → EM_REPLACESEL inserts
-    #     the text directly into the control. Verified via a text-length delta;
-    #     if nothing was inserted we fall through to the keystroke path.
+    #     the text directly into the control. It may replace a longer selection.
     if focused and lc in _RICHEDIT_CLASSES:
         if _insert_via_replacesel(focused, text):
             _log("paste_to_window: EM_REPLACESEL OK")
             return
         _log("paste_to_window: EM_REPLACESEL had no effect → falling back to Ctrl+V")
-        _attach_focus_paste(hwnd)
+    if not clip_ok:
         return
 
     # 3b. Scintilla (Notepad++) → WM_PASTE (it does not implement EM_REPLACESEL).
@@ -219,24 +220,33 @@ def copy_to_clipboard(text: str) -> None:
     _write_clipboard(text)
 
 
+def _get_selection(hctrl: int) -> tuple[int, int]:
+    start = ctypes.wintypes.DWORD()
+    end = ctypes.wintypes.DWORD()
+    _user32.SendMessageW(hctrl, _EM_GETSEL, ctypes.addressof(start), ctypes.addressof(end))
+    return start.value, end.value
+
+
 def _insert_via_replacesel(hctrl: int, text: str) -> bool:
     """
-    Insert *text* into an Edit/RichEdit control at the caret using
-    EM_REPLACESEL.  Returns True if the control's text length actually grew,
-    so the caller can fall back to a keystroke paste when it didn't.
+    Replace the selection and check the resulting length and caret. A successful
+    replacement can make the text shorter or leave its length unchanged.
 
     EM_REPLACESEL is one of the messages USER32 marshals across process (and
     bitness) boundaries, so the LPARAM string pointer is delivered safely.
     wParam=1 keeps the operation on the control's undo stack.
     """
     before = int(_user32.SendMessageW(hctrl, _WM_GETTEXTLENGTH, 0, 0))
+    selection_before = _get_selection(hctrl)
+    # Klassische Eingabefelder brauchen CR+LF; ein einzelnes LF zeigten sie als eine Zeile.
+    text = text.replace("\r\n", "\n").replace("\n", "\r\n")
     buf = ctypes.create_unicode_buffer(text)
     _user32.SendMessageW(hctrl, _EM_REPLACESEL, 1,
                          ctypes.cast(buf, ctypes.c_void_p).value)
     after = int(_user32.SendMessageW(hctrl, _WM_GETTEXTLENGTH, 0, 0))
     _log(f"_insert_via_replacesel: text_len={len(text)}, "
          f"control_len {before} → {after}")
-    return after > before
+    return after != before or _get_selection(hctrl) != selection_before
 
 
 # ── Internals ──────────────────────────────────────────────────────────────
@@ -276,6 +286,7 @@ def _write_clipboard(text: str) -> bool:
             _log("_write_clipboard: SetClipboardData failed")
             return False
         transferred = True
+        _keep_out_of_cloud()
         _log(f"_write_clipboard: {len(text)} chars written OK")
         return True
     except Exception as exc:
@@ -285,6 +296,25 @@ def _write_clipboard(text: str) -> bool:
         if hmem and not transferred:
             _kernel32.GlobalFree(hmem)
         _user32.CloseClipboard()
+
+
+def _keep_out_of_cloud() -> None:
+    """Diktate nicht in die Cloud-Zwischenablage von Windows hochladen (geräteübergreifende
+    Synchronisierung). Der lokale Verlauf (Win+V) bleibt nutzbar. Nur mit offener
+    Zwischenablage aufrufen; ein Fehler hier darf das Einfügen nie stören."""
+    try:
+        _user32.RegisterClipboardFormatW.argtypes = [ctypes.c_wchar_p]
+        _user32.RegisterClipboardFormatW.restype = ctypes.wintypes.UINT
+        fmt = _user32.RegisterClipboardFormatW("CanUploadToCloudClipboard")
+        if not fmt:
+            return
+        hmem = _kernel32.GlobalAlloc(0x0042, 4)          # DWORD 0 = nicht hochladen
+        if not hmem:
+            return
+        if not _user32.SetClipboardData(fmt, hmem):
+            _kernel32.GlobalFree(hmem)
+    except Exception:
+        pass
 
 
 def _get_focused_child(hwnd: int) -> int:
@@ -337,7 +367,10 @@ def _attach_focus_paste(hwnd: int) -> None:
     _log(f"_attach_focus_paste: att_fg={att_fg}, att_tgt={att_tgt}")
 
     try:
-        _user32.ShowWindow(hwnd, _SW_RESTORE)
+        # Nur ein minimiertes Fenster wiederherstellen: SW_RESTORE verkleinert sonst ein
+        # maximiertes Zielfenster (Word, Browser) bei jedem Einfügen.
+        if _user32.IsIconic(hwnd):
+            _user32.ShowWindow(hwnd, _SW_RESTORE)
         _user32.BringWindowToTop(hwnd)
         set_fg_ok = bool(_user32.SetForegroundWindow(hwnd))
         _log(f"_attach_focus_paste: SetForegroundWindow={set_fg_ok}")

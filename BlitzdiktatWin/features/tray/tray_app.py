@@ -6,6 +6,7 @@ callback to show the main window.
 """
 
 import threading
+import time
 from typing import Callable
 
 import pystray
@@ -48,6 +49,17 @@ class TrayApp:
         self._on_show_window = on_show_window
         self._on_quit = on_quit
         self._icon: pystray.Icon | None = None
+        # Erst wenn das Symbol in der Taskleiste steht, kommt eine Benachrichtigung an –
+        # vorher ginge sie ohne jede Fehlermeldung verloren.
+        self._ready = False
+        # Wartende Meldungen: die wichtigen der Reihe nach (add_notice), von den laufenden
+        # nur die neueste – wie bisher verdrängt dort die neuere die ältere.
+        self._outbox: list[str] = []
+        self._transient: str | None = None
+        self._outbox_lock = threading.Lock()
+        self._last_shown = 0.0
+        self._last_was_notice = False
+        self._flush_timer: threading.Timer | None = None
         app_state.subscribe(self._on_state_changed)
 
     def run(self) -> None:
@@ -57,9 +69,21 @@ class TrayApp:
             title="Blitzdiktat",
             menu=self._build_menu(),
         )
-        self._icon.run()
+        self._icon.run(setup=self._on_icon_ready)
+
+    def _on_icon_ready(self, icon) -> None:
+        """Läuft, sobald das Symbol angelegt ist: sichtbar machen und nachholen, was bis
+        dahin gemeldet werden sollte (z. B. "Einstellungen nicht lesbar" beim Start)."""
+        icon.visible = True
+        self._ready = True
+        self._on_state_changed(self._app_state)
 
     def stop(self) -> None:
+        self._ready = False
+        with self._outbox_lock:
+            if self._flush_timer:
+                self._flush_timer.cancel()
+                self._flush_timer = None
         if self._icon:
             self._icon.stop()
 
@@ -72,7 +96,6 @@ class TrayApp:
 
         def _action(wtype: WorkflowType):
             def _cb():
-                self._app_state.capture_target_window()
                 # For tray-launched workflows use toggle mode (click = start, click again = stop)
                 wf = self._app_state.active_workflow
                 if wf and wf.workflow_type == wtype and wf.is_recording:
@@ -104,6 +127,10 @@ class TrayApp:
                 f"📋  {self._app_state.workflow_display_name(WorkflowType.PROTOKOLL)}  [{s.hotkey_protokoll}]",
                 _action(WorkflowType.PROTOKOLL),
             ),
+            pystray.MenuItem(
+                f"📝  {self._app_state.workflow_display_name(WorkflowType.NOTIZ)}  [{s.hotkey_notiz}]",
+                _action(WorkflowType.NOTIZ),
+            ),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("⚙️  Einstellungen", self._open_window),
             pystray.MenuItem("Beenden", self._quit),
@@ -117,16 +144,58 @@ class TrayApp:
         self._on_quit()
         self.stop()
 
-    def _on_state_changed(self, state: AppState) -> None:
-        if not self._icon:
-            return
-        message = state.notification
+    # Windows zeigt nur eine Sprechblase zugleich: Folgt die nächste sofort, verdrängt sie
+    # die vorige ungelesen. Eine wichtige Meldung (add_notice) bleibt deshalb so lange stehen,
+    # bevor die nächste kommt.
+    NOTICE_GAP_S = 6.0
+    # Mehr fasst das Textfeld der Windows-Benachrichtigung nicht (längerer Text ließe den
+    # Aufruf scheitern).
+    NOTIFY_MAX_CHARS = 250
+
+    def _flush_outbox(self) -> None:
+        """Zeigt die nächste wartende Meldung – oder verabredet sich dafür auf gleich."""
+        message = None
+        with self._outbox_lock:
+            self._flush_timer = None
+            if not self._ready or not self._icon or not (self._outbox or self._transient):
+                return
+            wait = self._last_shown + self.NOTICE_GAP_S - time.monotonic() if self._last_was_notice else 0.0
+            if wait <= 0:
+                self._last_was_notice = bool(self._outbox)
+                if self._outbox:
+                    message = self._outbox.pop(0)
+                else:
+                    message, self._transient = self._transient, None
+                self._last_shown = time.monotonic()
+                wait = self.NOTICE_GAP_S if self._last_was_notice else 0.0
+            if self._outbox or self._transient:
+                self._flush_timer = threading.Timer(max(wait, 0.05), self._flush_outbox)
+                self._flush_timer.daemon = True
+                self._flush_timer.start()
         if message:
-            state.notification = None
+            if len(message) > self.NOTIFY_MAX_CHARS:
+                message = message[:self.NOTIFY_MAX_CHARS - 1].rstrip() + "…"
             try:
                 self._icon.notify(message, "Blitzdiktat")
             except Exception:
                 pass
+
+    def _on_state_changed(self, state: AppState) -> None:
+        if not self._icon or not self._ready:
+            return                           # Meldungen bleiben liegen, bis das Symbol steht
+        # Zuerst, was nicht verloren gehen darf (add_notice), dann die laufende Meldung.
+        notices = state.take_notices()
+        message = state.notification
+        if message:
+            state.notification = None
+        if notices or message:
+            with self._outbox_lock:
+                self._outbox.extend(notices)
+                if message:
+                    self._transient = message
+                waiting = self._flush_timer is not None
+            if not waiting:
+                self._flush_outbox()
         wf = state.active_workflow
         phase = wf.state.phase if wf else WorkflowPhase.IDLE
         color = wf.workflow_type.color if wf else "#3B82F6"

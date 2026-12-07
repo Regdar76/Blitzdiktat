@@ -6,6 +6,7 @@ Spiegelt die Logik von audio_recorder.py für Audiodateien.
 
 import os
 import time
+from uuid import uuid4
 import datetime
 
 MAX_AGE_DAYS = 14
@@ -19,13 +20,23 @@ def transcripts_dir() -> str:
     return path
 
 
-def save_transcript(text: str, workflow_name: str = "") -> str:
+def _result_id() -> str:
+    timestamp = datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    return f"{timestamp}_{uuid4().hex}"
+
+
+def save_protocol_result(text: str, workflow_name: str) -> None:
+    result_id = _result_id()
+    save_transcript(text, workflow_name, result_id=result_id)
+    save_protocol_as_pdf(text, result_id=result_id)
+
+
+def save_transcript(text: str, workflow_name: str = "", *, result_id: str | None = None) -> str:
     """
     Speichert *text* als .txt-Datei im Transkriptionsordner.
-    Gibt den Dateipfad zurück.
+    Gibt den Dateipfad zurück – leer, wenn das Schreiben nicht gelang.
     """
-    ts = datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-    filename = f"blitzdiktat_{ts}.txt"
+    filename = f"blitzdiktat_{result_id or _result_id()}.txt"
     path = os.path.join(transcripts_dir(), filename)
 
     header_lines = [f"Datum: {datetime.datetime.now().strftime('%d.%m.%Y %H:%M:%S')}"]
@@ -38,7 +49,7 @@ def save_transcript(text: str, workflow_name: str = "") -> str:
         with open(path, "w", encoding="utf-8") as f:
             f.write(header + text)
     except Exception:
-        pass
+        return ""
     return path
 
 
@@ -76,7 +87,7 @@ def _md_inline(text: str) -> str:
     return re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", escaped)
 
 
-def save_protocol_as_pdf(text: str) -> str:
+def save_protocol_as_pdf(text: str, *, result_id: str | None = None) -> str:
     """
     Rendert den Protokoll-Markdown-Text als PDF und speichert ihn im
     Transkriptionsordner. Gibt den Dateipfad zurueck.
@@ -94,8 +105,7 @@ def save_protocol_as_pdf(text: str) -> str:
     except ImportError:
         return ""
 
-    ts = datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-    path = os.path.join(transcripts_dir(), f"protokoll_{ts}.pdf")
+    path = os.path.join(transcripts_dir(), f"protokoll_{result_id or _result_id()}.pdf")
 
     doc = SimpleDocTemplate(
         path,

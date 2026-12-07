@@ -27,6 +27,9 @@ datas += collect_data_files("customtkinter", includes=["**/*.json", "**/*.png", 
 # (eigentliche Modell-Gewichte werden zur Laufzeit in %APPDATA%\Blitzdiktat\ abgelegt)
 try:
     datas += collect_data_files("faster_whisper", includes=["*.py"])
+    # Modell der Sprechpausen-Erkennung (Silero VAD) – ohne diese Datei läuft die Erkennung
+    # zwar, rechnet an Stille und Rauschen aber ein Vielfaches der Sprechzeit.
+    datas += collect_data_files("faster_whisper", includes=["assets/*.onnx"])
 except Exception:
     pass
 

@@ -28,6 +28,7 @@ import androidx.compose.material3.InputChip
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.Switch
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -236,7 +237,7 @@ private fun ApiKeySection(context: Context) {
         }
     }
     Text(
-        "Ohne Key funktioniert das reine Blitzdiktat (lokal auf dem Gerät). " +
+        "Für das reine Blitzdiktat ist kein OpenAI-Key erforderlich. " +
             "Die anderen Workflows benötigen einen OpenAI-Key.",
         fontSize = 12.sp,
         color = Color.Gray,
@@ -248,6 +249,7 @@ private fun ApiKeySection(context: Context) {
 private fun LanguageSection(context: Context) {
     var expanded by remember { mutableStateOf(false) }
     var language by remember { mutableStateOf(AppSettings.dictationLanguage(context)) }
+    var allowOnline by remember { mutableStateOf(AppSettings.allowsOnlineSpeech(context)) }
     val label = LANGUAGES.firstOrNull { it.first == language }?.second ?: language
 
     Text("Diktiersprache", fontSize = 13.sp, fontWeight = FontWeight.Medium)
@@ -280,9 +282,16 @@ private fun LanguageSection(context: Context) {
             }
         }
     }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Online-Spracherkennung erlauben", Modifier.weight(1f))
+        Switch(checked = allowOnline, onCheckedChange = {
+            allowOnline = it
+            AppSettings.setAllowOnlineSpeech(context, it)
+        })
+    }
     Text(
-        "Sprache der Spracherkennung in App und Tastatur. Für Offline-Erkennung muss " +
-            "das Sprachpaket auf dem Gerät installiert sein.",
+        "Gilt für App und Tastatur. Mit Freigabe kann der Android-Sprachdienst Audio online verarbeiten. " +
+            "Die geräteinterne Erkennung benötigt einen unterstützten Dienst und das Sprachpaket.",
         fontSize = 12.sp,
         color = Color.Gray,
     )

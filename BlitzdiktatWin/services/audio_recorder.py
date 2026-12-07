@@ -4,6 +4,7 @@ import os
 import time
 import threading
 import datetime
+from uuid import uuid4
 import numpy as np
 import sounddevice as sd
 
@@ -92,7 +93,7 @@ class AudioRecorder:
 
     def start_recording(self) -> None:
         ts = datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-        path = os.path.join(recordings_dir(), f"blitzdiktat_{ts}.wav")
+        path = os.path.join(recordings_dir(), f"blitzdiktat_{ts}_{uuid4().hex}.wav")
 
         with self._lock:
             self._start_time = time.time()

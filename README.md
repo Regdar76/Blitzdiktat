@@ -8,7 +8,7 @@ Sprache rein. Text raus. — Diktier- und Schreibassistent für **Windows, Andro
 
 Blitzdiktat nimmt Sprache auf, transkribiert sie (lokal, wo immer möglich), verbessert den Text auf Wunsch per LLM und liefert das Ergebnis dorthin, wo es gebraucht wird: ins aktive Fenster, ins Eingabefeld oder in die Zwischenablage.
 
-> Privates Projekt von Thorben Meier. Kein gehostetes Backend, kein eingebetteter API-Key — alle LLM-Workflows laufen mit eigenem OpenAI-Key (BYO-Key).
+> Privates Projekt von Thorben Meier. Kein gehostetes Backend und kein eingebetteter API-Key. Windows kann für Text-KI auch einen eigenen kompatiblen Server verwenden.
 
 ![Blitzdiktat für Windows — lokales Diktat](docs/screenshots/local-mode.png)
 
@@ -30,7 +30,7 @@ Fertige Pakete gibt es auf der [**Releases-Seite**](https://github.com/Regdar76/
 | 😊 **Blitzdiktat :)** | Text → mit passenden Emojis | ✅ | ✅ | ✅ |
 | 📋 **Blitzdiktat Protokoll** | Besprechung → strukturiertes Protokoll (+ PDF) | ✅ | ✅ | — |
 
-Alle Workflows außer dem reinen Blitzdiktat benötigen einen OpenAI-Key (`gpt-4o-mini` / `gpt-4o`, Modelle überschreibbar).
+Textüberarbeitung erfordert eine konfigurierte Text-KI. Windows unterstützt OpenAI und eigene kompatible Server, Android und macOS nutzen OpenAI.
 
 ## Die drei Apps
 
@@ -43,15 +43,15 @@ Alle Workflows außer dem reinen Blitzdiktat benötigen einen OpenAI-Key (`gpt-4
 ## Gemeinsame Prinzipien
 
 - **Lokal zuerst:** Das reine Diktat läuft auf allen Plattformen ohne API-Key und ohne Cloud — Windows/macOS mit Whisper-Modellen auf dem Gerät, Android mit der On-Device-Spracherkennung des Systems.
-- **Kein Backend:** Bei LLM-Workflows spricht das Gerät direkt mit der OpenAI-API. Es gibt keinen Zwischenserver.
+- **Datenfluss:** Die App spricht direkt mit dem gewählten Anbieter. Auf Android kann der Systemdienst Audio online verarbeiten, wenn diese Option in den Einstellungen freigegeben ist.
 - **Keys sicher verwahrt:** Windows Credential Manager / Android Keystore (EncryptedSharedPreferences) / macOS Keychain.
 - **Ergebnisse lokal gespeichert:** Transkripte (und Protokoll-PDFs) landen im App-Speicher und werden nach 14 Tagen automatisch bereinigt.
 - **Vokabular:** Eigennamen und Fachbegriffe lassen sich hinterlegen und werden automatisch dazugelernt, damit sie korrekt geschrieben werden (Windows + Android).
 
 ```
 Lokale Transkription:   Gerät → Whisper/Geräte-Erkennung auf dem Gerät (kein Netzwerk)
-Online-Transkription:   Gerät → OpenAI Audio Transcriptions API (nur Windows, optional)
-Text-Workflows:         Gerät → OpenAI Chat Completions API
+Online-Transkription:   Gerät → OpenAI (Windows, macOS) oder Android-Systemdienst (nach Freigabe)
+Text-Workflows:         Gerät → OpenAI oder eigener kompatibler Server (Windows)
 ```
 
 Vor dem Einsatz mit sensiblen Inhalten: [docs/privacy.md](docs/privacy.md) lesen.

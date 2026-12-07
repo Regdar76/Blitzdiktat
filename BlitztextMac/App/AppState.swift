@@ -325,7 +325,7 @@ final class AppState {
         let trusted = AccessibilityPermissionService.isTrusted(promptIfNeeded: true)
         accessibilityPermissionGranted = trusted
         guard trusted else {
-            menuBarStatus = .error(activeWorkflow?.type)
+            handlePasteFailure()
             return
         }
 
@@ -357,8 +357,12 @@ final class AppState {
     ) {
         pasteboardCleanupTask?.cancel()
         pasteboardCleanupTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(delay))
-            guard let self else { return }
+            do {
+                try await Task.sleep(for: .seconds(delay))
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, let self else { return }
             self.restorePasteboardIfCurrent(marker: marker, previousContents: previousContents)
         }
     }
@@ -585,6 +589,10 @@ final class AppState {
         attemptsRemaining: Int,
         pasteboardState: (marker: String, previousContents: PasteboardSnapshot)
     ) {
+        guard NSPasteboard.general.string(forType: Self.pasteboardMarkerType) == pasteboardState.marker else {
+            menuBarStatus = .error(activeWorkflow?.type)
+            return
+        }
         let frontmostPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
 
         if let target {

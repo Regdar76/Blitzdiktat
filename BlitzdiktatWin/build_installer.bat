@@ -3,7 +3,7 @@ setlocal EnableDelayedExpansion
 :: ============================================================================
 :: Blitzdiktat – Windows Installer Build Script
 ::
-:: Erstellt:  C:\Github\Setup Blitzdiktat 2.1.9.exe
+:: Erstellt:  C:\Github\Setup Blitzdiktat 2.2.3.exe
 ::
 :: Voraussetzungen (werden automatisch geprüft):
 ::   - Python 3.11+
@@ -70,11 +70,12 @@ python -m pip install --upgrade ^
     customtkinter ^
     pywin32 ^
     faster-whisper ^
+    "av>=11,<19" ^
     httpx ^
     reportlab
 if errorlevel 1 (
-    echo  WARNUNG: Einige Pakete konnten nicht aktualisiert werden.
-    echo  Der Build wird trotzdem fortgesetzt.
+    echo  FEHLER: Die benötigten Pakete konnten nicht installiert werden.
+    pause & exit /b 1
 )
 echo  OK
 
@@ -118,10 +119,12 @@ echo.
 echo  OK – Standalone-App: dist\Blitzdiktat\Blitzdiktat.exe
 
 :: ── Kurztest: Startet die exe überhaupt? ────────────────────────────────────
-echo  Starte kurzen Smoke-Test (3 Sekunden)...
-start "" /B "dist\Blitzdiktat\Blitzdiktat.exe"
-timeout /t 3 /nobreak >nul
-taskkill /f /im Blitzdiktat.exe >nul 2>&1
+echo  Prüfe gebündelten App-Start...
+python -c "import subprocess; subprocess.run([r'dist\Blitzdiktat\Blitzdiktat.exe', '--smoke-test'], timeout=30, check=True)"
+if errorlevel 1 (
+    echo  FEHLER: Die gebündelte App hat ihren Starttest nicht bestanden.
+    pause & exit /b 1
+)
 echo  OK – Smoke-Test bestanden
 
 :: ── Inno Setup ausführen ─────────────────────────────────────────────────────
@@ -171,8 +174,8 @@ echo  ==========================================
 echo   Build erfolgreich abgeschlossen!
 echo  ==========================================
 echo.
-if exist "C:\Github\Setup Blitzdiktat 2.1.9.exe" (
-    echo  Installer:    C:\Github\Setup Blitzdiktat 2.1.9.exe
+if exist "C:\Github\Setup Blitzdiktat 2.2.3.exe" (
+    echo  Installer:    C:\Github\Setup Blitzdiktat 2.2.3.exe
 )
 echo  Standalone:   dist\Blitzdiktat\Blitzdiktat.exe
 echo.

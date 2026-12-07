@@ -25,6 +25,7 @@ object AppSettings {
     private const val KEY_TONE = "tone"
     private const val KEY_EMOJI_DENSITY = "emoji_density"
     private const val KEY_DICTATION_LANGUAGE = "dictation_language"
+    private const val KEY_ALLOW_ONLINE_SPEECH = "allow_online_speech"
     private const val KEY_PREFIX_CUSTOM_NAME = "custom_name_"
     private const val KEY_PREFIX_CUSTOM_PROMPT = "custom_prompt_"
     private const val KEY_CUSTOM_TERMS = "custom_terms"
@@ -120,6 +121,12 @@ object AppSettings {
     fun dictationLanguage(context: Context): String =
         prefs(context).getString(KEY_DICTATION_LANGUAGE, "")?.trim().orEmpty()
             .ifEmpty { DEFAULT_DICTATION_LANGUAGE }
+
+    fun allowsOnlineSpeech(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_ALLOW_ONLINE_SPEECH, false)
+
+    fun setAllowOnlineSpeech(context: Context, allowed: Boolean) =
+        prefs(context).edit().putBoolean(KEY_ALLOW_ONLINE_SPEECH, allowed).apply()
 
     fun setDictationLanguage(context: Context, language: String) =
         prefs(context).edit().putString(KEY_DICTATION_LANGUAGE, language.trim()).apply()

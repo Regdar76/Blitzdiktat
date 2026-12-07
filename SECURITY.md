@@ -16,7 +16,7 @@ Privates Projekt — es gibt keinen öffentlichen Meldeprozess. Auffälligkeiten
 
 - **OpenAI-Datenfluss:** LLM-Workflows (und auf Windows die optionale Online-Transkription) senden Text bzw. Audio direkt an OpenAI. Das automatische Vokabular-Lernen schickt Ergebnis-Texte zur Begriffs-Extraktion an OpenAI — beim rein lokalen Diktat wird es deshalb übersprungen.
 - **Zwischenablage (Windows):** Das Einfügen simuliert `Ctrl+V` über die Zwischenablage; andere Prozesse können den Inhalt währenddessen lesen.
-- **Temporäre Audiodateien (Windows):** liegen kurzzeitig in `%TEMP%`; die App löscht sie am Workflow-Ende.
+- **Audioaufnahmen (Windows):** fertige WAV-Dateien liegen unverschlüsselt unter `%LOCALAPPDATA%\Blitzdiktat\Audioaufnahmen` und werden nach 14 Tagen bereinigt.
 - **Modell-Downloads:** Whisper-Modelle kommen von Hugging Face (Windows: `%APPDATA%\Blitzdiktat\whisper_models\`) bzw. über WhisperKit (macOS). Prüfsummen werden derzeit nicht verifiziert (siehe ROADMAP).
 - **Android-Tastatur (IME):** verarbeitet Diktate wie die App; committete Texte landen im Eingabefeld der Ziel-App und unterliegen deren Handhabung.
 - **Release-Signing (Android):** `key.properties` und Keystores sind gitignored und dürfen nie eingecheckt werden.

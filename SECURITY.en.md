@@ -16,7 +16,7 @@ Private project — there is no public reporting process. Note anything suspicio
 
 - **OpenAI data flow:** LLM workflows (and, on Windows, the optional online transcription) send text or audio directly to OpenAI. Automatic vocabulary learning sends result texts to OpenAI for term extraction — so it is skipped for purely local dictation.
 - **Clipboard (Windows):** Pasting simulates `Ctrl+V` via the clipboard; other processes can read the content while it is there.
-- **Temporary audio files (Windows):** are briefly stored in `%TEMP%`; the app deletes them at the end of the workflow.
+- **Audio recordings (Windows):** completed WAV files are stored unencrypted in `%LOCALAPPDATA%\Blitzdiktat\Audioaufnahmen` and cleaned up after 14 days.
 - **Model downloads:** Whisper models come from Hugging Face (Windows: `%APPDATA%\Blitzdiktat\whisper_models\`) or via WhisperKit (macOS). Checksums are not currently verified (see ROADMAP).
 - **Android keyboard (IME):** processes dictations like the app; committed texts end up in the target app's input field and are subject to its handling.
 - **Release signing (Android):** `key.properties` and keystores are gitignored and must never be checked in.
