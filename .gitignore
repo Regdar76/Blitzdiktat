@@ -21,6 +21,7 @@ BlitzdiktatWin/build/
 BlitzdiktatWin/dist/
 # Installer nie einchecken — Verteilung über GitHub Releases
 BlitzdiktatWin/Blitzdiktat-Windows-Setup-*.exe
+/Setup-Blitzdiktat-*.exe
 BlitzdiktatWin/Setup-Blitzdiktat-*.exe
 BlitzdiktatWin/Setup Blitzdiktat *.exe
 *.egg-info/
